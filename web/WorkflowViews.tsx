@@ -1,0 +1,547 @@
+import { useState, type FormEvent } from 'react';
+import type { AuthorizedSnapshot } from '../shared/access.js';
+import type { CareStatus, DemoSnapshot, SafetyAlert, Session, VerifyMode, VerifyResult } from '../shared/demo.js';
+import { MetricLanes, TrendChart } from './charts';
+import { Icon } from './icon';
+import { compactDate, equipmentInfo, latestFirst, minutesOverCeiling, recordedPercent, weekday, weekStart, weekSummary, zoneMinutes } from './sessionAnalytics';
+import { Badge, CardTitle, CountUp, displayTime, Metric, offset, shortStatus, statusLabels, statusSteps, Term, Timeline, type RunAction } from './ui';
+
+const nextCareStep = {
+  pending: { action: 'accept', button: '接手待辦' },
+  accepted: { action: 'adjust', button: '記錄已協助重戴' },
+  adjusted: { action: 'followup', button: '登記下一場回訪' },
+  followup: { action: 'close', button: '確認結案' },
+  closed: null,
+} as const;
+
+function CareSteps({ current }: { current: CareStatus }) {
+  const currentIndex = statusSteps.indexOf(current);
+  return (
+    <ol className="care-steps" aria-label="照護處理進度">
+      {statusSteps.map((step, index) => (
+        <li key={step} aria-current={index === currentIndex ? 'step' : undefined} className={index <= currentIndex ? 'care-steps__reached' : undefined}>
+          <span><Icon name={index < currentIndex ? 'check' : step === 'closed' ? 'shield' : 'care'} size={15} /></span>
+          {shortStatus[step]}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+type QueueId = 'wear' | 'help';
+
+function today(snapshot: DemoSnapshot) {
+  return snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId)?.date ?? snapshot.sessions[0]?.date ?? '';
+}
+
+// 交班摘要：由服務紀錄 Agent 依已確認資料整理，只陳述事實與待辦
+function handoffLines(snapshot: DemoSnapshot) {
+  const date = today(snapshot);
+  const week = weekSummary(snapshot.sessions.filter((item) => item.date <= date), snapshot.plan, date);
+  const scenario = snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+  const lines = [`本週完成 ${week.count} / ${week.targetSessions} 次運動，共 ${week.minutes} 分鐘。`];
+  if (scenario?.gap) lines.push(`${compactDate(scenario.date)} ${scenario.id} 第 ${scenario.gap.fromMinute}–${scenario.gap.toMinute} 分鐘心率缺測，原因未確認。`);
+  if (snapshot.task) lines.push(`配戴確認待辦：${statusLabels[snapshot.task.status]}${snapshot.task.status === 'adjusted' ? `，下一場 ${snapshot.followUpSessionId} 後回訪` : ''}。`);
+  else if (scenario?.gap) lines.push('尚無本人回報；訪視時可詢問當時配戴情形。');
+  if (snapshot.help) lines.push(`本人求助：${snapshot.help.status === 'accepted' ? '已接手' : '等待接手'}。`);
+  const stop = snapshot.alerts.find((alert) => alert.level === 'stop');
+  if (stop) lines.push(`${compactDate(stop.time.slice(0, 10))} 曾因心率超過上限停止運動，已電話關懷。`);
+  lines.push('下次訪視請量測運動前後血壓並登錄。');
+  return lines;
+}
+
+export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapshot; runAction: RunAction; busy: boolean }) {
+  const { task, help } = snapshot;
+  const [selectedId, setSelectedId] = useState<QueueId>(help?.status === 'notified' ? 'help' : 'wear');
+  const step = task && nextCareStep[task.status];
+  const followupVisit = snapshot.sessions.find((item) => item.id === snapshot.followUpSessionId);
+  const date = today(snapshot);
+  const week = weekSummary(snapshot.sessions.filter((item) => item.date <= date), snapshot.plan, date);
+  const queue = [
+    ...(help ? [{ id: 'help' as const, title: '本人求助', state: help.status === 'accepted' ? '已接手' : '等待接手', actionable: help.status === 'notified', owner: help.recipient }] : []),
+    ...(task ? [{ id: 'wear' as const, title: '手環配戴確認', state: statusLabels[task.status], actionable: task.status !== 'closed', owner: task.owner }] : []),
+  ];
+  const selected = queue.find((item) => item.id === selectedId) ?? queue[0];
+  const waiting = queue.filter((item) => item.actionable).length;
+  const vitals = latestFirst(snapshot.sessions.filter((item) => item.date <= date && item.before)).slice(0, 4);
+
+  return (
+    <div className="dashboard-stack">
+      <div className="metrics metrics--four" aria-label="今日摘要">
+        <Metric label="需處理" value={waiting} unit="件" icon="care" tone={waiting ? 'amber' : 'neutral'} />
+        <Metric label="等待接手的求助" value={help?.status === 'notified' ? 1 : 0} unit="件" icon="help" tone={help?.status === 'notified' ? 'red' : 'neutral'} />
+        <Metric label="本週運動" value={`${week.count}/${week.targetSessions}`} unit="次" icon="calendar" />
+        <Metric label="已結案" value={task?.status === 'closed' ? 1 : 0} unit="件" icon="check" />
+      </div>
+
+      <div className="dashboard-grid dashboard-grid--care">
+        <div className="dashboard-column">
+          <section className="card queue-card">
+            <CardTitle title="照護佇列" detail={`${snapshot.person.name}・目前 ${queue.length} 筆`} icon="care" />
+            {queue.length ? (
+              <ul className="queue-list">
+                {queue.map((item) => (
+                  <li key={item.id}>
+                    <button className={`queue-item${item.id === selected?.id ? ' queue-item--selected' : ''}`} type="button" aria-pressed={item.id === selected?.id} onClick={() => setSelectedId(item.id)}>
+                      <span className="queue-item__name"><Icon name={item.id === 'help' ? 'help' : 'care'} size={18} />{item.title}</span>
+                      <span className="queue-item__owner">{item.owner}</span>
+                      <Badge tone={item.actionable ? (item.id === 'help' ? 'red' : 'amber') : 'teal'}>{item.state}</Badge>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="status-message">目前沒有配戴回報或待接手的求助。長輩回報後，Agent 會自動建立待辦並通知你。</p>}
+          </section>
+
+          <section className="card handoff">
+            <div className="section-header">
+              <CardTitle title="交班摘要" detail="服務紀錄 Agent 依已確認紀錄整理" icon="agent" />
+              <Badge tone="teal">自動產生</Badge>
+            </div>
+            <ul className="handoff__list">{handoffLines(snapshot).map((line) => <li key={line}>{line}</li>)}</ul>
+          </section>
+        </div>
+
+        <div className="dashboard-column">
+          {selected?.id === 'wear' && task && (
+            <section className="card task-card">
+              <div className="section-header">
+                <CardTitle title="配戴確認待辦" icon="care" />
+                <Badge tone={task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[task.status]}</Badge>
+              </div>
+              <div className="task-report"><small>本人回報</small><p>「{task.report}」</p></div>
+              <dl className="fact-list">
+                <div><dt>指派人員</dt><dd>{task.owner}</dd></div>
+                <div><dt>處理期限</dt><dd>{displayTime(task.due)}</dd></div>
+                <div><dt>待辦編號</dt><dd>{task.id}</dd></div>
+              </dl>
+              <CareSteps current={task.status} />
+              {step && (
+                <div className="task-card__action">
+                  {task.status === 'adjusted' && followupVisit && <p>回訪場次・{displayTime(followupVisit.date)} {followupVisit.time}</p>}
+                  <button className="button button--primary" type="button" disabled={busy} onClick={() => void runAction({ role: 'care', action: step.action })}>
+                    {step.button}<Icon name="arrow" size={17} />
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+          {selected?.id === 'help' && help && (
+            <section className="card task-card">
+              <div className="section-header">
+                <CardTitle title="本人求助" detail="安全流程・直接通知" icon="help" />
+                <Badge tone={help.status === 'accepted' ? 'teal' : 'red'}>{help.status === 'accepted' ? '已接手' : '等待接手'}</Badge>
+              </div>
+              <dl className="fact-list"><div><dt>指定人員</dt><dd>{help.recipient}</dd></div></dl>
+              {help.status === 'notified' && (
+                <button className="button button--primary" type="button" disabled={busy} onClick={() => void runAction({ role: 'care', action: 'accept-help' })}>接手求助</button>
+              )}
+            </section>
+          )}
+
+          <section className="card">
+            <CardTitle title="最近的運動前後量測" detail="居服員訪視時登錄" icon="drop" />
+            <div className="table-wrap">
+              <table className="sessions-table">
+                <thead><tr><th>日期</th><th>項目</th><th>時間</th><th>運動前</th><th>運動後</th></tr></thead>
+                <tbody>
+                  {vitals.map((item) => (
+                    <tr key={item.id}>
+                      <th scope="row">{compactDate(item.date)}</th>
+                      <td>{equipmentInfo[item.equipment].label}</td>
+                      <td>{item.durationMinutes} 分</td>
+                      <td>{item.before!.systolic}/{item.before!.diastolic}</td>
+                      <td>{item.after!.systolic}/{item.after!.diastolic}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <section className="card timeline-card">
+        <CardTitle title="照護事件紀錄" detail="最新事件在前" icon="clock" />
+        {snapshot.timeline.length ? <Timeline items={snapshot.timeline} /> : <p className="status-message">目前沒有可查看的照護事件。</p>}
+      </section>
+    </div>
+  );
+}
+
+const safetySteps = ['偵測', '提示停止', '通知指定人員', '真人接手', '紀錄與回診檢視'];
+
+function SafetyFlow({ alert }: { alert: SafetyAlert }) {
+  const reached = alert.level === 'stop' ? 5 : 4;
+  const steps = alert.level === 'stop' ? safetySteps : ['偵測', '提醒', '通知教練', '教練追蹤', '紀錄'];
+  return (
+    <ol className="safety-flow" aria-label="安全流程進度">
+      {steps.map((step, index) => (
+        <li key={step} className={index < reached ? 'safety-flow__done' : undefined} style={{ animationDelay: `${index * 120}ms` }}>
+          <span>{index < reached ? <Icon name="check" size={14} /> : index + 1}</span>{step}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function CareSafety({ snapshot, runAction, busy }: { snapshot: DemoSnapshot; runAction: RunAction; busy: boolean }) {
+  const plan = snapshot.plan;
+  return (
+    <div className="dashboard-stack">
+      <section className="card safety-banner">
+        <Icon name="stop" size={30} />
+        <div>
+          <h2>安全流程不等待 Agent</h2>
+          <p>本人求助或超過安全上限時，系統依場域事先核定的規則直接通知指定人員；單純資料缺測先視為資料／設備事件，不判定健康異常。</p>
+        </div>
+      </section>
+
+      {snapshot.help && (
+        <section className={`card help-live${snapshot.help.status === 'notified' ? ' help-live--pulse' : ''}`}>
+          <div className="section-header">
+            <CardTitle title="本人求助" detail={`通知對象：${snapshot.help.recipient}`} icon="help" />
+            <Badge tone={snapshot.help.status === 'accepted' ? 'teal' : 'red'}>{snapshot.help.status === 'accepted' ? '已接手' : '等待接手'}</Badge>
+          </div>
+          {snapshot.help.status === 'notified' && (
+            <button className="button button--primary" type="button" disabled={busy} onClick={() => void runAction({ role: 'care', action: 'accept-help' })}>我來接手<Icon name="arrow" size={17} /></button>
+          )}
+        </section>
+      )}
+
+      {snapshot.alerts.map((alert) => (
+        <section key={alert.id} className={`card alert-card alert-card--${alert.level}`}>
+          <div className="section-header">
+            <CardTitle title={alert.title} detail={`${displayTime(alert.time)}・場次 ${alert.sessionId}`} icon={alert.level === 'stop' ? 'stop' : 'alert'} />
+            <Badge tone={alert.level === 'stop' ? 'red' : 'amber'}>{alert.level === 'stop' ? '停止運動' : '留意'}</Badge>
+          </div>
+          <SafetyFlow alert={alert} />
+          <dl className="fact-list">
+            <div><dt>發生情形</dt><dd>{alert.detail}</dd></div>
+            <div><dt>觸發規則</dt><dd>{alert.rule}</dd></div>
+            <div><dt>通知對象</dt><dd>{alert.notified}</dd></div>
+            <div><dt>處理結果</dt><dd>{alert.resolution}</dd></div>
+          </dl>
+        </section>
+      ))}
+
+      <section className="card">
+        <CardTitle title="目前生效的規則" detail={plan ? `由${plan.confirmedBy}確認` : undefined} icon="shield" />
+        <div className="table-wrap">
+          <table className="sessions-table">
+            <thead><tr><th>條件</th><th>系統動作</th><th>交給誰</th></tr></thead>
+            <tbody>
+              <tr><td>心率高於 {plan?.bpmCeiling ?? '—'}</td><td>畫面提示停止運動、直接通知</td><td>居服員</td></tr>
+              <tr><td>本人按下求助</td><td>直接通知，不經 Agent 或存證</td><td>居服員；家屬依本人同意</td></tr>
+              <tr><td>自覺費力 ≥ 7</td><td>提醒於下次訓練前了解</td><td>運動教練</td></tr>
+              <tr><td>心率資料缺測</td><td>標記缺口、不補值，建立待確認</td><td>居服員確認原因</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// 服務紀錄匯出：Excel 讀取 UTF-8 需要 BOM
+function downloadCsv(rows: string[][], name: string) {
+  const text = '\ufeff' + rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function CareService({ snapshot }: { snapshot: DemoSnapshot }) {
+  const sessions = latestFirst(snapshot.sessions);
+  const reached = sessions.filter((item) => item.durationMinutes >= item.targetMinutes).length;
+  const minutes = sessions.reduce((sum, item) => sum + item.durationMinutes, 0);
+  const rows = sessions.map((item) => {
+    const alert = snapshot.alerts.find((entry) => entry.sessionId === item.id);
+    const event = alert ? alert.title : item.id === snapshot.scenarioSessionId && snapshot.task ? `配戴確認：${statusLabels[snapshot.task.status]}` : item.gap ? '心率缺測' : '';
+    return [
+      item.date, item.time, item.id, equipmentInfo[item.equipment].label, String(item.durationMinutes), String(item.targetMinutes),
+      item.durationMinutes >= item.targetMinutes ? '達成' : '未達成', String(item.avgMets),
+      item.before ? `${item.before.systolic}/${item.before.diastolic}` : '', item.after ? `${item.after.systolic}/${item.after.diastolic}` : '',
+      event, '設備紀錄＋居服員登錄',
+    ];
+  });
+  const header = ['日期', '時間', '場次', '項目', '運動分鐘', '安排分鐘', '達成', '強度METs', '運動前血壓', '運動後血壓', '事件', '來源'];
+
+  return (
+    <div className="dashboard-stack">
+      <div className="metrics metrics--four">
+        <Metric label="服務場次" value={sessions.length} unit="場" icon="calendar" />
+        <Metric label="累積運動" value={minutes} unit="分鐘" icon="clock" />
+        <Metric label="達成安排" value={`${reached}/${sessions.length}`} unit="場" icon="check" />
+        <Metric label="照護事件" value={snapshot.alerts.length + (snapshot.task ? 1 : 0)} unit="件" icon="care" tone="amber" />
+      </div>
+      <section className="card">
+        <div className="section-header">
+          <CardTitle title="服務紀錄" detail={`${snapshot.person.name}・${snapshot.person.id}・${compactDate(sessions.at(-1)?.date ?? '')} – ${compactDate(sessions[0]?.date ?? '')}`} icon="file" />
+          <button type="button" className="button button--primary" onClick={() => downloadCsv([header, ...rows], `CareProof-服務紀錄-${snapshot.person.id}.csv`)}>
+            <Icon name="download" size={17} />匯出 Excel（CSV）
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table className="sessions-table">
+            <thead><tr>{header.slice(0, 11).map((cell) => <th key={cell}>{cell}</th>)}</tr></thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row[2]}>
+                  {row.slice(0, 11).map((cell, index) => <td key={index}>{index === 6 ? <Badge tone={cell === '達成' ? 'teal' : 'amber'}>{cell}</Badge> : cell || '—'}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted service-note">紀錄整理供人員查核；涉及長照補助、核銷或健保給付時，實際適用項目與申報資格須依主管機關及各制度的最新規定確認。</p>
+      </section>
+    </div>
+  );
+}
+
+function SessionSource({ session }: { session: Session }) {
+  const readings = session.samples.flatMap(({ bpm }) => bpm === null ? [] : [bpm]);
+  return (
+    <>
+      <dl className="provenance-grid">
+        <div><dt>場次識別碼</dt><dd>{session.id}</dd></div>
+        <div><dt>來源</dt><dd>{session.source}</dd></div>
+        <div><dt>開始時間</dt><dd>{displayTime(session.date)} {session.time}</dd></div>
+        <div><dt>量測條件</dt><dd>{session.conditions}</dd></div>
+        <div><dt>有效心率取樣</dt><dd>{readings.length} / {session.samples.length}</dd></div>
+        <div><dt>心率覆蓋</dt><dd>{recordedPercent(session)}%</dd></div>
+        <div><dt>實測心率範圍</dt><dd>{readings.length ? `${Math.min(...readings)}–${Math.max(...readings)} bpm` : '—'}</dd></div>
+        <div><dt>心電／心輸出量</dt><dd>未提供（需相應設備）</dd></div>
+      </dl>
+      {session.samples.length > 0 && (
+        <details className="records-disclosure">
+          <summary>逐分鐘原始取樣 <span>{session.samples.length} 個時間點</span></summary>
+          <div className="records-table-wrap">
+            <table className="records-table">
+              <thead><tr><th>時間</th><th>心率</th><th>血氧</th><th>踏頻</th><th>功率</th><th>阻力</th><th>METs</th></tr></thead>
+              <tbody>
+                {session.samples.map((sample) => (
+                  <tr key={sample.minute} className={sample.bpm === null ? 'row-missing' : undefined}>
+                    <th scope="row">{offset(sample.minute)}</th>
+                    <td>{sample.bpm ?? '缺測'}</td><td>{sample.spo2 ?? '缺測'}</td><td>{sample.rpm ?? '—'}</td>
+                    <td>{sample.watts ?? '—'}</td><td>{sample.resistance ?? '—'}</td><td>{sample.mets ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+    </>
+  );
+}
+
+export function MedicalClinical({ snapshot }: { snapshot: DemoSnapshot }) {
+  const plan = snapshot.plan;
+  const ordered = latestFirst(snapshot.sessions).reverse();
+  const [selectedId, setSelectedId] = useState(snapshot.scenarioSessionId);
+  const selected = snapshot.sessions.find((item) => item.id === selectedId) ?? ordered.at(-1)!;
+  const zones = ordered.reduce((sum, item) => {
+    const zone = zoneMinutes(item, plan);
+    return { easy: sum.easy + zone.easy, target: sum.target + zone.target, hard: sum.hard + zone.hard };
+  }, { easy: 0, target: 0, hard: 0 });
+  const totalZone = Math.max(1, zones.easy + zones.target + zones.hard);
+  const weeks = Math.max(1, new Set(ordered.map((item) => weekStart(item.date))).size);
+  const adherence = Math.round(100 * ordered.length / (weeks * (plan?.weeklySessions ?? 4)));
+  const over = ordered.reduce((sum, item) => sum + minutesOverCeiling(item, plan?.bpmCeiling ?? 999), 0);
+  const gapSessions = ordered.filter((item) => item.missingMinutes > 0);
+  const [before, after] = snapshot.baselines;
+
+  return (
+    <div className="dashboard-stack">
+      <section className="card plan-card">
+        <div className="section-header">
+          <CardTitle title="運動安排與遵從情形" detail={plan ? `${plan.note}・${plan.confirmedBy}` : undefined} icon="medical" />
+          <Badge tone="neutral">平台不開立或調整處方</Badge>
+        </div>
+        <dl className="stat-grid">
+          <div className="stat"><dt>安排</dt><dd>{plan?.weeklySessions}<small>次/週・{plan?.minutesPerSession} 分</small></dd></div>
+          <div className="stat"><dt>完成率</dt><dd><CountUp value={adherence} /><small>%（{ordered.length} 場 / {weeks} 週）</small></dd></div>
+          <div className="stat"><dt><Term explain="依每分鐘 METs 計算，落在醫療團隊安排範圍內的時間比例。">強度在範圍內</Term></dt><dd><CountUp value={Math.round(100 * zones.target / totalZone)} /><small>%</small></dd></div>
+          <div className="stat stat--warn"><dt>超過心率上限</dt><dd>{over}<small>分鐘（{snapshot.alerts.filter((alert) => alert.level === 'stop').length} 場）</small></dd></div>
+          <div className="stat"><dt>心率缺測場次</dt><dd>{gapSessions.length}<small>場・{gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0)} 分</small></dd></div>
+          {before && after && <div className="stat"><dt>安靜心率</dt><dd>{before.restingBpm}→{after.restingBpm}<small>bpm</small></dd></div>}
+        </dl>
+      </section>
+
+      <div className="trend-grid trend-grid--three">
+        <TrendChart title="運動前收縮壓" unit="mmHg" color="#3f7f95" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.before?.systolic ?? null }))} />
+        <TrendChart title="運動後收縮壓" unit="mmHg" color="#5b6f8f" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.after?.systolic ?? null }))} />
+        <TrendChart title="最高心率" unit="bpm" color="#a4462f" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.peakBpm, excluded: item.missingMinutes > 0 }))} note={`空心點為心率缺測場次。上限 ${plan?.bpmCeiling ?? '—'}。`} />
+      </div>
+
+      <div className="dashboard-grid dashboard-grid--medical">
+        <section className="card">
+          <div className="section-header">
+            <CardTitle title="場次生理紀錄" detail="心率、血氧、功率與強度" icon="pulse" />
+            <select className="compact-select" value={selected.id} onChange={(event) => setSelectedId(event.target.value)} aria-label="選擇場次">
+              {latestFirst(snapshot.sessions).map((item) => <option key={item.id} value={item.id}>{compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}</option>)}
+            </select>
+          </div>
+          <MetricLanes session={selected} lanes={['bpm', 'spo2', 'watts', 'mets']} ceiling={plan?.bpmCeiling} laneHeight={64} />
+          <SessionSource session={selected} />
+        </section>
+
+        <div className="dashboard-column">
+          <section className="card">
+            <CardTitle title="安全事件" icon="stop" />
+            <ul className="attention-list">
+              {snapshot.alerts.map((alert) => (
+                <li key={alert.id} className={`attention-list__item attention-list__item--${alert.level === 'stop' ? 'red' : 'amber'}`}>
+                  <strong>{compactDate(alert.time.slice(0, 10))} {alert.title}</strong><p>{alert.detail}</p><small>{alert.resolution}</small>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section className="card">
+            <CardTitle title="資料品質" detail="進件檢查結果" icon="shield" />
+            <ul className="quality-list">
+              {snapshot.intake.map((item) => (
+                <li key={item.id}><Badge tone={item.check === 'complete' ? 'teal' : item.check === 'unknown-source' ? 'red' : 'amber'}>{qualityLabels[item.check]}</Badge><span>{item.sessionId ?? '未對應場次'}・{item.handling}</span></li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const qualityLabels = {
+  complete: '資料完整',
+  gap: '缺漏或中斷',
+  'time-mismatch': '時間不一致',
+  duplicate: '重複上傳',
+  'unknown-source': '來源不明',
+} as const;
+
+const verifyOptions: { mode: VerifyMode; label: string; explain: string }[] = [
+  { mode: 'original', label: '查驗所選版本', explain: '重新計算雜湊，與保存值比對。' },
+  { mode: 'source', label: '模擬：改動原始運動資料', explain: '把運動時間多加 1 分鐘，資料層應該比對失敗。' },
+  { mode: 'care', label: '模擬：改寫處理人員', explain: '把登錄人員換成別人，版本層應該比對失敗。' },
+];
+
+const reviewTime = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Taipei' });
+
+export function MedicalLedger({ snapshot, session, verify, review, busy }: {
+  snapshot: AuthorizedSnapshot;
+  session: Session;
+  verify: (versionId: string, mode: VerifyMode) => Promise<VerifyResult | undefined>;
+  review?: (versionId: string, note: string) => Promise<boolean>;
+  busy: boolean;
+}) {
+  const chain = [...snapshot.versions].reverse();
+  const [versionId, setVersionId] = useState(chain.at(-1)?.id ?? '');
+  const [result, setResult] = useState<VerifyResult>();
+  const [checking, setChecking] = useState<VerifyMode | null>(null);
+  const [note, setNote] = useState('');
+  const version = snapshot.versions.find((item) => item.id === versionId) ?? chain.at(-1);
+  const reviews = (snapshot.reviews ?? []).filter((item) => item.versionId === version?.id);
+
+  async function compare(mode: VerifyMode) {
+    if (!version) return;
+    setResult(undefined);
+    setChecking(mode);
+    // 比對動畫至少播放一小段，結果仍以後端回傳為準
+    const [outcome] = await Promise.all([verify(version.id, mode), new Promise((resolve) => setTimeout(resolve, 650))]);
+    setChecking(null);
+    setResult(outcome);
+  }
+
+  async function recordReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (review && version && note.trim() && await review(version.id, note.trim())) setNote('');
+  }
+
+  if (!version) return <section className="card"><p className="status-message">目前沒有可查驗的版本。</p></section>;
+
+  return (
+    <div className="dashboard-stack">
+      <section className="card">
+        <CardTitle title="版本鏈" detail={`配戴回報場次 ${session.id}・每一版都指向前一版的驗證值`} icon="chain" />
+        <ol className="chain">
+          {chain.map((item, index) => (
+            <li key={item.id} style={{ animationDelay: `${index * 90}ms` }}>
+              <button type="button" className="chain__block" aria-pressed={item.id === version.id} onClick={() => { setVersionId(item.id); setResult(undefined); }}>
+                <span className="chain__id">{item.id.toUpperCase()}</span>
+                <strong>{item.description}</strong>
+                <small>{item.actor}・{displayTime(item.time)}</small>
+                <code>#{item.versionDigest.slice(0, 10)}</code>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <div className="dashboard-grid dashboard-grid--medical">
+        <section className={`card verification-card${checking ? ' verification-card--checking' : ''}`}>
+          <CardTitle title={`雙層查驗・${version.id.toUpperCase()}`} detail="SHA-256・健康原文留在鏈下，只比對驗證值" icon="shield" />
+          <div className="layers">
+            <div className={`layer${result ? (result.sourceValid ? ' layer--ok' : ' layer--fail') : ''}`}>
+              <span className="layer__title">資料層</span>
+              <small>原始運動紀錄是否被改動</small>
+              <code>{version.sourceDigest.slice(0, 24)}…</code>
+              <strong>{checking ? '比對中…' : result ? (result.sourceValid ? '比對通過' : '比對失敗') : '待比對'}</strong>
+            </div>
+            <div className={`layer${result ? (result.versionValid ? ' layer--ok' : ' layer--fail') : ''}`}>
+              <span className="layer__title">版本層</span>
+              <small>接手、補登與確認歷程是否被改動</small>
+              <code>{version.versionDigest.slice(0, 24)}…</code>
+              <strong>{checking ? '比對中…' : result ? (result.versionValid ? '比對通過' : '比對失敗') : '待比對'}</strong>
+            </div>
+          </div>
+          <div className="verification-actions">
+            {verifyOptions.map((option) => (
+              <button key={option.mode} className={`button button--${option.mode === 'original' ? 'primary' : 'outline'}`} type="button" disabled={busy} onClick={() => void compare(option.mode)}>
+                <span>{option.label}</span><small>{option.explain}</small>
+              </button>
+            ))}
+          </div>
+          <dl className="fact-list">
+            <div><dt>前一版本</dt><dd>{version.previousId?.toUpperCase() ?? '初始版本'}</dd></div>
+            <div><dt>記錄人員</dt><dd>{version.actor}</dd></div>
+            <div><dt>建立時間</dt><dd>{displayTime(version.time)}</dd></div>
+          </dl>
+          <p className="muted verify-note">模擬改動使用獨立副本，不會更動已保存的紀錄。存證只能確認紀錄是否被更動，不能證明量測準確或服務確實發生。</p>
+        </section>
+
+        <div className="dashboard-column">
+          <section className="card review-card">
+            <CardTitle title="專業覆核紀錄" detail={`版本 ${version.id.toUpperCase()}`} icon="medical" />
+            {reviews.length > 0 ? <ul className="review-list">
+              {reviews.map((item) => (
+                <li key={item.id}>
+                  <strong>{item.author.name}</strong>
+                  {item.author.organization && <span>・{item.author.organization}</span>}
+                  <time dateTime={item.recordedAt}>{reviewTime.format(new Date(item.recordedAt))}</time>
+                  <p>{item.note}</p>
+                </li>
+              ))}
+            </ul> : <p className="status-message">這個版本還沒有覆核紀錄。</p>}
+            {review && (
+              <form className="review-form" onSubmit={(event) => void recordReview(event)}>
+                <label className="filter-control">新增具名覆核
+                  <textarea rows={3} maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：已查閱缺測區間與來源，運動時間可採用。" />
+                </label>
+                <button className="button button--primary" type="submit" disabled={busy || !note.trim()}>儲存具名紀錄</button>
+              </form>
+            )}
+          </section>
+          <section className="card timeline-card">
+            <CardTitle title="照護歷程" detail="來源與處理人員" icon="clock" />
+            {snapshot.timeline.length ? <Timeline items={snapshot.timeline} /> : <p className="status-message">目前沒有照護事件。</p>}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

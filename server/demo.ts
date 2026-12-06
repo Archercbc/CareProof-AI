@@ -1,0 +1,555 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type {
+  ActionRequest,
+  AgentEntry,
+  Baseline,
+  CareStatus,
+  CareTask,
+  DemoSnapshot,
+  Equipment,
+  ExercisePlan,
+  HelpRequest,
+  IntakeRecord,
+  SafetyAlert,
+  Sample,
+  Session,
+  StrengthSet,
+  TimelineEntry,
+  VerifyRequest,
+  VerifyResult,
+  Version,
+} from '../shared/demo.js';
+
+const caregiver = '林怡君（居服員）';
+const elder = '王奶奶';
+const device = 'T-SoX 智慧訓練台';
+const bodyMassKg = 57;
+
+const devices: Record<Equipment, string> = {
+  cycle: device,
+  arm: 'T-SoX 居家手搖機',
+  strength: 'T-SoX 數位重訓機',
+};
+
+type SessionSpec = {
+  sequence: number;
+  date: string;
+  time?: string;
+  equipment: Equipment;
+  durationMinutes: number;
+  targetMinutes?: number;
+  gap?: Session['gap'];
+  load?: number;
+  rpe?: number;
+  // 心率超過上限時提早停止的分鐘
+  stopAt?: number;
+};
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+const average = (values: (number | null)[]) => {
+  const present = values.filter((value): value is number => value !== null);
+  return present.length ? present.reduce((sum, value) => sum + value, 0) / present.length : null;
+};
+
+// ACSM 代謝公式：由功率推估攝氧量，再換算成 METs（運動強度估計值）
+function metsFromWatts(equipment: Equipment, watts: number) {
+  const work = watts * 6.12;
+  if (equipment === 'arm') return (3 * work / bodyMassKg + 3.5) / 3.5;
+  return (1.8 * work / bodyMassKg + 7) / 3.5;
+}
+
+const strengthPlan: Omit<StrengthSet, 'sets'>[] = [
+  { exercise: '坐姿推胸', reps: 10, concentricKg: 8, eccentricKg: 10 },
+  { exercise: '腿部推蹬', reps: 12, concentricKg: 20, eccentricKg: 24 },
+  { exercise: '坐姿划船', reps: 10, concentricKg: 10, eccentricKg: 12 },
+];
+
+function makeSession(spec: SessionSpec): Session {
+  const { sequence, equipment, gap = null, load = 2, stopAt } = spec;
+  const durationMinutes = stopAt ?? spec.durationMinutes;
+  const planned = spec.durationMinutes;
+  const base = 72 + sequence % 4;
+  // 確定性的小幅擺動，讓曲線像真實紀錄但每次啟動都一致
+  const wobble = (minute: number) => ((sequence * 7 + minute * 13) % 5) - 2;
+  const progress = Math.min(2, Math.floor(sequence / 5));
+
+  const samples: Sample[] = Array.from({ length: durationMinutes + 1 }, (_, minute) => {
+    const warm = Math.min(1, 0.55 + minute * 0.15);
+    const cool = minute > planned - 2 ? 0.7 : 1;
+    const effort = warm * cool;
+    const missing = Boolean(gap && minute >= gap.fromMinute && minute < gap.toMinute);
+    let rpm: number | null = null;
+    let watts: number;
+    let resistance: number;
+    let mets: number;
+
+    if (equipment === 'strength') {
+      const working = minute % 3 !== 2 && minute > 0;
+      const exercise = strengthPlan[Math.floor(minute / 6) % strengthPlan.length];
+      resistance = exercise.concentricKg + progress;
+      watts = working ? Math.round(28 + resistance * 0.6 + wobble(minute)) : 0;
+      mets = working ? 3.1 + wobble(minute) * 0.1 : 1.8;
+    } else {
+      const cadenceBase = equipment === 'arm' ? 40 : 48;
+      rpm = Math.round(cadenceBase + 8 * effort + wobble(minute));
+      resistance = load;
+      watts = Math.round(rpm * load * (equipment === 'arm' ? 0.22 : 0.3) * effort);
+      mets = metsFromWatts(equipment, watts);
+    }
+
+    // 提早停止的場次心率持續爬升，第 9 分鐘首次超過上限
+    const bpm = stopAt
+      ? Math.round(base + 25 + minute * 3 + wobble(minute))
+      : Math.round(base + (mets - 1) * 13 * Math.min(1, 0.6 + minute * 0.12) + wobble(minute));
+    return {
+      minute,
+      bpm: missing ? null : bpm,
+      rpm,
+      watts,
+      resistance,
+      mets: round1(mets),
+      spo2: missing ? null : 97 - (effort > 0.95 && minute % 4 === 0 ? 1 : 0) - (stopAt && minute > 6 ? 1 : 0),
+    };
+  });
+
+  const active = samples.slice(0, -1);
+  const bpms = samples.map(({ bpm }) => bpm);
+  const avgBpm = average(bpms);
+  const avgRpm = average(samples.map(({ rpm }) => rpm));
+  const avgWatts = average(active.map(({ watts }) => watts));
+  const before = {
+    systolic: stopAt ? 146 : 122 + (sequence % 5) * 2,
+    diastolic: stopAt ? 88 : 72 + sequence % 3,
+    bpm: base,
+    spo2: 97,
+  };
+
+  return {
+    id: `TSX-${String(sequence).padStart(3, '0')}`,
+    date: spec.date,
+    time: spec.time ?? '09:40',
+    equipment,
+    durationMinutes,
+    targetMinutes: spec.targetMinutes ?? planned,
+    missingMinutes: gap ? gap.toMinute - gap.fromMinute : 0,
+    gap,
+    samples,
+    source: devices[equipment],
+    conditions: equipment === 'strength' ? '數位重訓・向心離心模式' : `${equipment === 'arm' ? '手搖機' : '坐姿騎乘'}・阻力 ${load}`,
+    avgBpm: avgBpm === null ? null : Math.round(avgBpm),
+    peakBpm: Math.max(...bpms.filter((value): value is number => value !== null)),
+    avgRpm: avgRpm === null ? null : Math.round(avgRpm),
+    avgWatts: avgWatts === null ? null : Math.round(avgWatts),
+    avgMets: round1(average(active.map(({ mets }) => mets)) ?? 1),
+    workKj: round1(active.reduce((sum, { watts }) => sum + (watts ?? 0) * 60, 0) / 1000),
+    rpe: spec.rpe ?? 4,
+    before,
+    after: {
+      systolic: before.systolic + (stopAt ? 10 : 6 + sequence % 3),
+      diastolic: before.diastolic + 2,
+      bpm: base + (stopAt ? 22 : 9 + sequence % 4),
+      spo2: 97,
+    },
+    strength: equipment === 'strength'
+      ? strengthPlan.map((item) => ({
+        ...item,
+        sets: 2,
+        concentricKg: item.concentricKg + progress,
+        eccentricKg: item.eccentricKg + progress,
+      }))
+      : [],
+    stoppedEarly: Boolean(stopAt),
+  };
+}
+
+const scenario = makeSession({ sequence: 12, date: '2026-11-18', equipment: 'cycle', durationMinutes: 20, gap: { fromMinute: 8, toMinute: 12 } });
+const nextSession = makeSession({ sequence: 13, date: '2026-11-19', equipment: 'cycle', durationMinutes: 20 });
+const stoppedSession = makeSession({ sequence: 7, date: '2026-11-12', equipment: 'cycle', durationMinutes: 20, load: 3, rpe: 6, stopAt: 10 });
+const mismatchSession = makeSession({ sequence: 10, date: '2026-11-16', time: '15:10', equipment: 'arm', durationMinutes: 15, rpe: 7 });
+const sessions = [
+  nextSession,
+  scenario,
+  makeSession({ sequence: 11, date: '2026-11-17', time: '10:20', equipment: 'strength', durationMinutes: 18, rpe: 5 }),
+  mismatchSession,
+  makeSession({ sequence: 9, date: '2026-11-14', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
+  makeSession({ sequence: 8, date: '2026-11-13', time: '10:20', equipment: 'strength', durationMinutes: 18, rpe: 5 }),
+  stoppedSession,
+  makeSession({ sequence: 6, date: '2026-11-10', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
+  makeSession({ sequence: 5, date: '2026-11-09', time: '15:10', equipment: 'arm', durationMinutes: 12, targetMinutes: 15, rpe: 3 }),
+  makeSession({ sequence: 4, date: '2026-11-08', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20, gap: { fromMinute: 8, toMinute: 10 } }),
+  makeSession({ sequence: 3, date: '2026-11-06', time: '10:20', equipment: 'strength', durationMinutes: 15, targetMinutes: 18, rpe: 4 }),
+  makeSession({ sequence: 2, date: '2026-11-04', equipment: 'cycle', durationMinutes: 16, targetMinutes: 20, rpe: 3 }),
+  makeSession({ sequence: 1, date: '2026-11-02', equipment: 'cycle', durationMinutes: 15, targetMinutes: 20, load: 1, rpe: 3 }),
+];
+
+const plan: ExercisePlan = {
+  weeklySessions: 4,
+  minutesPerSession: 20,
+  metsLow: 2.5,
+  metsHigh: 4,
+  bpmCeiling: 125,
+  confirmedBy: '周映彤（醫療人員）',
+  note: '出院後居家復能安排：每週騎乘 3 次、數位重訓 1 次；心率上限與強度範圍由醫療團隊確認（虛構）。',
+};
+
+const baselines: Baseline[] = [
+  {
+    date: '2026-10-30', label: '前測（出院後兩週）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
+    weightKg: 56.8, muscleKg: 19.2, bodyFatPct: 31.5, gripKg: 16.4, vo2max: 15.8, sitToStand: 9, restingBpm: 76,
+  },
+  {
+    date: '2026-11-17', label: '追蹤（運動三週）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
+    weightKg: 57.1, muscleKg: 19.8, bodyFatPct: 30.6, gripKg: 18.1, vo2max: 17.2, sitToStand: 12, restingBpm: 72,
+  },
+];
+
+const alerts: SafetyAlert[] = [
+  {
+    id: 'ALT-01',
+    sessionId: stoppedSession.id,
+    time: '2026-11-12T09:49:00+08:00',
+    level: 'stop',
+    title: '運動中心率超過安全上限',
+    detail: `第 9 分鐘心率 ${stoppedSession.samples[9].bpm}，高於醫療團隊設定的上限 ${plan.bpmCeiling}。設備提示停止，奶奶於第 10 分鐘停止並休息（最高 ${stoppedSession.peakBpm}）。`,
+    rule: `心率高於 ${plan.bpmCeiling} → 畫面提示停止運動，並直接通知指定居服員（不等待 Agent）`,
+    notified: caregiver,
+    resolution: '居服員 15 分鐘內電話關懷，奶奶表示無不適。阻力回到 2，留待回診時由醫療人員檢視。',
+  },
+  {
+    id: 'ALT-02',
+    sessionId: mismatchSession.id,
+    time: '2026-11-16T15:27:00+08:00',
+    level: 'watch',
+    title: '自覺費力偏高',
+    detail: `手搖機訓練後自評費力 ${mismatchSession.rpe} 分（0–10），高於安排的 3–5 分。`,
+    rule: '自覺費力 ≥ 7 → 提醒教練於下次訓練前了解原因',
+    notified: '陳信宇（運動教練）',
+    resolution: '教練已排入下次訓練前詢問，暫不調整安排。',
+  },
+];
+
+const intake: IntakeRecord[] = [
+  {
+    id: 'INT-01', receivedAt: '2026-11-19T10:00:01+08:00', device, sessionId: nextSession.id, check: 'complete',
+    handling: '來源、單位與時間齊全，通過檢查', display: '納入三類報表與趨勢比較',
+  },
+  {
+    id: 'INT-02', receivedAt: '2026-11-18T10:00:02+08:00', device: `${device}＋心率手環`, sessionId: scenario.id, check: 'gap',
+    handling: '保留有效資料，標記第 8–12 分鐘心率缺測', display: '明確顯示缺口，不自行補成正常數值',
+  },
+  {
+    id: 'INT-03', receivedAt: '2026-11-16T15:26:40+08:00', device: `${devices.arm}＋心率手環`, sessionId: mismatchSession.id, check: 'time-mismatch',
+    handling: '手搖機與手環時鐘相差 3 分鐘，保留兩邊原始時間', display: '分開呈現，人員確認後再同步比較',
+  },
+  {
+    id: 'INT-04', receivedAt: '2026-11-18T10:06:12+08:00', device, sessionId: scenario.id, check: 'duplicate',
+    handling: '與既有紀錄雜湊相同，辨識為重複上傳', display: '同一筆資料不重複計算，也不重建待辦',
+  },
+  {
+    id: 'INT-05', receivedAt: '2026-11-15T20:12:09+08:00', device: '未登錄藍牙裝置 FTMS-7C:2A', sessionId: null, check: 'unknown-source',
+    handling: '裝置未在個案設定中登錄，標示待確認', display: '暫不納入分析，顯示需補充的來源資訊',
+  },
+];
+
+const initialAgentLog: AgentEntry[] = [
+  {
+    id: 'AG-01', time: '2026-11-12T09:49:02+08:00', agent: 'care', kind: 'rule', title: '安全流程：心率超過上限',
+    detail: `設備提示停止運動，直接通知${caregiver}，安全流程不等待 Agent。`,
+  },
+  {
+    id: 'AG-02', time: '2026-11-12T10:04:00+08:00', agent: 'care', kind: 'human', title: '居服員電話關懷',
+    detail: '確認奶奶無不適並記錄處理結果，留待醫療人員回診檢視。',
+  },
+  {
+    id: 'AG-03', time: '2026-11-16T15:27:05+08:00', agent: 'coach', kind: 'agent', title: '標記手搖機時間不一致',
+    detail: `${mismatchSession.id} 的手環與設備時間相差 3 分鐘，暫不做心率與功率同步比較。`,
+  },
+  {
+    id: 'AG-04', time: '2026-11-18T10:00:05+08:00', agent: 'coach', kind: 'agent', title: `標記 ${scenario.id} 心率不完整`,
+    detail: '心率趨勢比較排除這一場；運動時間、功率與作功仍照常計入。',
+  },
+  {
+    id: 'AG-05', time: '2026-11-18T10:00:06+08:00', agent: 'elder', kind: 'agent', title: '產生今日成果摘要',
+    detail: '以白話說明完成 20 分鐘、強度約等於平地快走；心率空白 4 分鐘，原因尚未確認。',
+  },
+  {
+    id: 'AG-06', time: '2026-11-18T10:00:07+08:00', agent: 'family', kind: 'agent', title: '更新家屬摘要',
+    detail: '告知「這段沒有心率資料，原因尚未確認」，不推測健康狀況。',
+  },
+  {
+    id: 'AG-07', time: '2026-11-18T10:00:08+08:00', agent: 'medical', kind: 'agent', title: '整理長期摘要與來源',
+    detail: `彙整 ${sessions.length} 場紀錄、${baselines.length} 次前後測與 ${alerts.length} 件提醒，附資料來源與版本。`,
+  },
+  {
+    id: 'AG-08', time: '2026-11-18T10:06:13+08:00', agent: 'care', kind: 'agent', title: '排除重複上傳',
+    detail: `${scenario.id} 重複上傳一次，已辨識並排除，未重複建立待辦。`,
+  },
+];
+
+const importedAt = '2026-11-18T10:00:02+08:00';
+const initialDescription = '匯入運動紀錄並標記第 8 至 12 分鐘心率缺測';
+
+type CareAction = 'accept' | 'adjust' | 'followup' | 'close';
+
+const careSteps = {
+  accept: {
+    from: 'pending',
+    to: 'accepted',
+    time: '2026-11-19T09:00:00+08:00',
+    title: '居服員已接手',
+    detail: '已接受配戴確認待辦，準備於訪視時查核。',
+    requirement: '有待接手的本人回報時才能接手。',
+  },
+  adjust: {
+    from: 'accepted',
+    to: 'adjusted',
+    time: '2026-11-19T09:10:00+08:00',
+    title: '已協助重新配戴',
+    detail: '居服員補登已協助重新配戴，安排下一場運動後回訪。',
+    requirement: '請先接手待辦，再登記配戴處理。',
+  },
+  followup: {
+    from: 'adjusted',
+    to: 'followup',
+    time: '2026-11-19T10:05:00+08:00',
+    title: '已完成回訪',
+    detail: `居服員核對下一場運動 ${nextSession.id} 的紀錄，該場心率資料完整。`,
+    requirement: '請先登記配戴處理，再記錄下一場回訪。',
+  },
+  close: {
+    from: 'followup',
+    to: 'closed',
+    time: '2026-11-19T10:08:00+08:00',
+    title: '居服員確認結案',
+    detail: '已確認回訪結果，保留本人回報與每次處理版本。',
+    requirement: '請先完成回訪紀錄，再結案。',
+  },
+} satisfies Record<CareAction, {
+  from: CareStatus;
+  to: CareStatus;
+  time: string;
+  title: string;
+  detail: string;
+  requirement: string;
+}>;
+
+type VersionEnvelope = Omit<Version, 'versionDigest'> & {
+  previousDigest: string | null;
+  care: CareTask | null;
+};
+
+type StoredVersion = { view: Version; envelope: VersionEnvelope };
+
+export class DemoError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function hash(salt: string, layer: 'source' | 'version', fields: unknown[]) {
+  return createHash('sha256').update(JSON.stringify([layer, salt, fields])).digest('hex');
+}
+
+// 資料層涵蓋整場紀錄：所有逐分鐘取樣、彙總、前後量測與重訓組數
+function digestSource(salt: string, session: Session) {
+  return hash(salt, 'source', [session]);
+}
+
+function digestVersion(salt: string, envelope: VersionEnvelope) {
+  const { id, previousId, time, actor, description, sourceDigest, previousDigest, care } = envelope;
+  return hash(salt, 'version', [
+    id, previousId, time, actor, description, sourceDigest, previousDigest,
+    care ? [care.id, care.status, care.report, care.owner, care.due] : null,
+  ]);
+}
+
+function storeVersion(
+  salt: string,
+  view: Omit<Version, 'versionDigest' | 'previousId'>,
+  previous: StoredVersion | undefined,
+  care: CareTask | null,
+): StoredVersion {
+  const previousId = previous?.view.id ?? null;
+  const previousDigest = previous?.view.versionDigest ?? null;
+  const envelope = { ...view, previousId, previousDigest, care };
+
+  return {
+    view: { ...view, previousId, versionDigest: digestVersion(salt, envelope) },
+    envelope,
+  };
+}
+
+function initialState() {
+  const salt = randomBytes(16).toString('hex');
+  const sourceDigest = digestSource(salt, scenario);
+  const timeline: TimelineEntry[] = [{
+    id: 'EVT-01',
+    time: importedAt,
+    actor: device,
+    title: '運動紀錄已匯入',
+    detail: '運動完成 20 分鐘，心率缺測 4 分鐘。保留原始缺口。',
+  }];
+  const initial = storeVersion(salt, {
+    id: 'v1',
+    time: importedAt,
+    actor: device,
+    description: initialDescription,
+    sourceDigest,
+  }, undefined, null);
+  return {
+    salt,
+    sourceDigest,
+    task: null as CareTask | null,
+    help: null as HelpRequest | null,
+    timeline,
+    agentLog: [...initialAgentLog],
+    versions: [initial],
+  };
+}
+
+// 每一步處理後，Agent 依規則自主完成的工作；未列出的步驟只留人員紀錄
+const agentFollowUps: Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> = {
+  adjust: {
+    title: '排程回訪提醒',
+    detail: `已設定下一場運動 ${nextSession.id} 完成後提醒居服員回訪；未結案前不會消失，也不重複提醒。`,
+    offsetSeconds: 1,
+  },
+  followup: {
+    title: '回訪時間到達，整理前後紀錄',
+    detail: `${scenario.id} 缺測 4 分鐘；${nextSession.id} 心率完整。已整理成交班摘要供居服員確認。`,
+    offsetSeconds: -60,
+  },
+};
+
+export function createDemo() {
+  let state = initialState();
+
+  function snapshot(): DemoSnapshot {
+    return {
+      person: { name: elder, age: 77, id: 'CP-001', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
+      scenarioSessionId: scenario.id,
+      followUpSessionId: nextSession.id,
+      sessions,
+      plan,
+      baselines,
+      alerts,
+      intake,
+      agentLog: [...state.agentLog].sort((left, right) => right.time.localeCompare(left.time)),
+      task: state.task,
+      help: state.help,
+      timeline: [...state.timeline].sort((left, right) => right.time.localeCompare(left.time)),
+      versions: state.versions.map(({ view }) => view),
+    };
+  }
+
+  function record(time: string, actor: string, title: string, detail: string) {
+    const id = `EVT-${String(state.timeline.length + 1).padStart(2, '0')}`;
+    state.timeline.push({ id, time, actor, title, detail });
+  }
+
+  function log(time: string, agent: AgentEntry['agent'], kind: AgentEntry['kind'], title: string, detail: string) {
+    const id = `AG-${String(state.agentLog.length + 1).padStart(2, '0')}`;
+    state.agentLog.push({ id, time, agent, kind, title, detail });
+  }
+
+  function shift(time: string, seconds: number) {
+    // 維持台北時區字串，讓事件依字串排序時順序正確
+    const taipei = new Date(Date.parse(time) + seconds * 1000 + 8 * 60 * 60 * 1000);
+    return taipei.toISOString().slice(0, 19) + '+08:00';
+  }
+
+  function report(note: string) {
+    if (state.task) {
+      if (state.task.report === note) return;
+      throw new DemoError(409, '這場運動已有一筆配戴回報，可從居服工作台繼續處理。');
+    }
+    state.task = {
+      id: 'CARE-001',
+      status: 'pending',
+      report: note,
+      owner: caregiver,
+      due: '2026-11-19T18:00:00+08:00',
+    };
+    record('2026-11-18T10:03:00+08:00', elder, '已收到本人回報', note);
+    record('2026-11-18T10:03:01+08:00', 'CareProof 規則引擎', '已建立配戴確認待辦',
+      `已產生給${caregiver}的站內通知，等待接手。`);
+    log('2026-11-18T10:03:00+08:00', 'elder', 'agent', '記錄本人回報',
+      `記錄奶奶回報「${note}」，標示為本人回報，與設備紀錄分開保存。`);
+    log('2026-11-18T10:03:01+08:00', 'care', 'agent', '建立待辦並通知居服員',
+      `依規則自動建立配戴確認待辦，指派${caregiver}，期限 11/19 18:00。`);
+  }
+
+  function advance(action: CareAction) {
+    const step = careSteps[action];
+    if (state.task?.status !== step.from) {
+      throw new DemoError(409, step.requirement);
+    }
+    const care = { ...state.task, status: step.to };
+    const version = storeVersion(state.salt, {
+      id: `v${state.versions.length + 1}`,
+      time: step.time,
+      actor: caregiver,
+      description: step.detail,
+      sourceDigest: state.sourceDigest,
+    }, state.versions[0], care);
+    state.task = care;
+    state.versions.unshift(version);
+    record(step.time, caregiver, step.title, step.detail);
+    log(step.time, 'care', 'human', step.title, step.detail);
+    const followUp = agentFollowUps[action];
+    if (followUp) log(shift(step.time, followUp.offsetSeconds), 'care', 'agent', followUp.title, followUp.detail);
+  }
+
+  function requestHelp() {
+    if (state.help) return;
+    state.help = { status: 'notified', recipient: caregiver };
+    record('2026-11-20T09:45:00+08:00', elder, '主動求助',
+      `運動中發出求助。已產生給${caregiver}的站內通知，等待接手。`);
+    log('2026-11-20T09:45:00+08:00', 'care', 'rule', '安全流程：本人求助',
+      `直接通知${caregiver}，不等待 Agent 或存證處理。`);
+  }
+
+  function acceptHelp() {
+    if (state.help?.status !== 'notified') {
+      throw new DemoError(409, '目前沒有等待接手的求助通知。');
+    }
+    state.help = { ...state.help, status: 'accepted' };
+    record('2026-11-20T09:46:00+08:00', caregiver, '求助已有人接手',
+      '居服員已在工作台確認接手。');
+    log('2026-11-20T09:46:00+08:00', 'care', 'human', '求助已有人接手', '居服員已在工作台確認接手。');
+  }
+
+  function apply(request: ActionRequest) {
+    switch (request.action) {
+      case 'reset': state = initialState(); break;
+      case 'report': report(request.note); break;
+      case 'help': requestHelp(); break;
+      case 'accept-help': acceptHelp(); break;
+      default: advance(request.action);
+    }
+    return snapshot();
+  }
+
+  function verify({ versionId, mode }: VerifyRequest): VerifyResult {
+    const stored = state.versions.find(({ view }) => view.id === versionId);
+    if (!stored) throw new DemoError(404, '找不到這筆紀錄版本。');
+
+    const source = mode === 'source'
+      ? { ...scenario, durationMinutes: scenario.durationMinutes + 1 }
+      : scenario;
+    const envelope = mode === 'care'
+      ? { ...stored.envelope, actor: '示範中被改寫的登錄人員' }
+      : stored.envelope;
+    const parent = state.versions.find(({ view }) => view.id === envelope.previousId);
+
+    return {
+      versionId,
+      mode,
+      sourceValid: digestSource(state.salt, source) === stored.view.sourceDigest,
+      versionValid: digestVersion(state.salt, envelope) === stored.view.versionDigest
+        && envelope.previousDigest === (parent?.view.versionDigest ?? null),
+    };
+  }
+
+  return { snapshot, apply, verify };
+}

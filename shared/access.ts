@@ -1,0 +1,69 @@
+import type { DemoSnapshot, Role } from './demo.js';
+
+export type Account = {
+  id: string;
+  username: string;
+  name: string;
+  role: Role;
+  organization: string | null;
+};
+
+export const scopeLabels = {
+  'exercise-summary': '運動完成與缺測摘要',
+  'exercise-detail': '場次明細與心率資料',
+  'care-status': '照護進度摘要',
+  'care-workflow': '居服待辦、求助與回訪',
+  'care-history': '照護事件與來源',
+  'version-verify': '紀錄版本、查驗與具名紀錄',
+} as const;
+
+export type AccessScope = keyof typeof scopeLabels;
+export type ShareDays = 7 | 30 | 90;
+
+export type DirectoryAccount = Account & { scopes: AccessScope[] };
+
+export type Link = {
+  id: string;
+  account: DirectoryAccount;
+  caseId: string;
+  scopes: AccessScope[];
+  grantedAt: string;
+  expiresAt: string;
+  notifications: boolean;
+  status: 'active' | 'revoked' | 'expired';
+  revokedAt: string | null;
+};
+
+export type Invite = {
+  id: string;
+  account: DirectoryAccount;
+  caseId: string;
+  code?: string;
+  days: ShareDays;
+  issuedAt: string;
+  expiresAt: string;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+};
+
+export type RelationshipView = {
+  links: Link[];
+  directory: DirectoryAccount[];
+  invitations: Invite[];
+};
+
+export type AuthSession = { account: Account | null };
+
+export type ChatResult = {
+  reply: string;
+  intent: 'record' | 'status' | 'scope' | 'help' | 'report';
+};
+
+export type Review = {
+  id: string;
+  versionId: string;
+  author: Pick<Account, 'id' | 'name' | 'organization'>;
+  recordedAt: string;
+  note: string;
+};
+
+export type AuthorizedSnapshot = DemoSnapshot & { reviews?: Review[] };

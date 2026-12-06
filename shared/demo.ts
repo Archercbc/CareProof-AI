@@ -1,0 +1,199 @@
+export type Role = 'elder' | 'family' | 'care' | 'coach' | 'medical';
+
+// 器材類型：坐姿騎乘訓練台、手搖機、數位重訓（向心與離心）
+export type Equipment = 'cycle' | 'arm' | 'strength';
+
+// 每分鐘一筆的設備與穿戴紀錄；null 代表該分鐘沒有收到數值，不補值
+export type Sample = {
+  minute: number;
+  bpm: number | null;
+  rpm: number | null;
+  watts: number | null;
+  resistance: number | null;
+  mets: number | null;
+  spo2: number | null;
+};
+
+// 運動前後由居服員或居家血壓計量測的生理值
+export type Vitals = {
+  systolic: number;
+  diastolic: number;
+  bpm: number;
+  spo2: number;
+};
+
+// 數位重訓的單一動作：向心（推出）與離心（收回）分開記錄
+export type StrengthSet = {
+  exercise: string;
+  sets: number;
+  reps: number;
+  concentricKg: number;
+  eccentricKg: number;
+};
+
+export type Session = {
+  id: string;
+  date: string;
+  time: string;
+  equipment: Equipment;
+  durationMinutes: number;
+  targetMinutes: number;
+  missingMinutes: number;
+  gap: { fromMinute: number; toMinute: number } | null;
+  samples: Sample[];
+  source: string;
+  conditions: string;
+  // 場次彙總：由後端依原始取樣計算，缺測分鐘不納入平均
+  avgBpm: number | null;
+  peakBpm: number | null;
+  avgRpm: number | null;
+  avgWatts: number | null;
+  avgMets: number;
+  workKj: number;
+  rpe: number;
+  before: Vitals | null;
+  after: Vitals | null;
+  strength: StrengthSet[];
+  stoppedEarly: boolean;
+};
+
+// 前測與後測：體組成、握力、心肺、下肢肌力
+export type Baseline = {
+  date: string;
+  label: string;
+  source: string;
+  weightKg: number;
+  muscleKg: number;
+  bodyFatPct: number;
+  gripKg: number;
+  vo2max: number;
+  sitToStand: number;
+  restingBpm: number;
+};
+
+// 醫療團隊確認後的運動安排（虛構），平台只呈現與比對，不開立或調整
+export type ExercisePlan = {
+  weeklySessions: number;
+  minutesPerSession: number;
+  metsLow: number;
+  metsHigh: number;
+  bpmCeiling: number;
+  confirmedBy: string;
+  note: string;
+};
+
+export type SafetyAlert = {
+  id: string;
+  sessionId: string;
+  time: string;
+  level: 'stop' | 'watch';
+  title: string;
+  detail: string;
+  rule: string;
+  notified: string;
+  resolution: string;
+};
+
+// 資料進件時的五種情況，對應提案表 5
+export type DataCheck = 'complete' | 'gap' | 'time-mismatch' | 'duplicate' | 'unknown-source';
+
+export type IntakeRecord = {
+  id: string;
+  receivedAt: string;
+  device: string;
+  sessionId: string | null;
+  check: DataCheck;
+  handling: string;
+  display: string;
+};
+
+// Agent 活動：agent 為規則內自主完成，human 為交給人，rule 為安全流程直接執行
+export type AgentEntry = {
+  id: string;
+  time: string;
+  agent: Role;
+  kind: 'agent' | 'human' | 'rule';
+  title: string;
+  detail: string;
+};
+
+export type CareStatus =
+  | 'pending'
+  | 'accepted'
+  | 'adjusted'
+  | 'followup'
+  | 'closed';
+
+export type CareTask = {
+  id: string;
+  status: CareStatus;
+  report: string;
+  owner: string;
+  due: string;
+};
+
+export type HelpRequest = {
+  status: 'notified' | 'accepted';
+  recipient: string;
+};
+
+export type TimelineEntry = {
+  id: string;
+  time: string;
+  actor: string;
+  title: string;
+  detail: string;
+};
+
+export type Version = {
+  id: string;
+  previousId: string | null;
+  time: string;
+  actor: string;
+  description: string;
+  sourceDigest: string;
+  versionDigest: string;
+};
+
+export type DemoSnapshot = {
+  person: { name: string; age: number; id: string; heightCm: number; condition: string };
+  scenarioSessionId: string;
+  followUpSessionId: string;
+  sessions: Session[];
+  plan: ExercisePlan | null;
+  baselines: Baseline[];
+  alerts: SafetyAlert[];
+  intake: IntakeRecord[];
+  agentLog: AgentEntry[];
+  task: CareTask | null;
+  help: HelpRequest | null;
+  timeline: TimelineEntry[];
+  versions: Version[];
+};
+
+export type ActionRequest =
+  | { role: Role; action: 'report'; note: string }
+  | {
+      role: Role;
+      action:
+        | 'accept'
+        | 'adjust'
+        | 'followup'
+        | 'close'
+        | 'help'
+        | 'accept-help'
+        | 'reset';
+    };
+
+export type VerifyMode = 'original' | 'source' | 'care';
+
+export type VerifyRequest = { role: Role; versionId: string; mode: VerifyMode };
+
+export type VerifyResult = {
+  versionId: string;
+  mode: VerifyMode;
+  sourceValid: boolean;
+  versionValid: boolean;
+};
+
+export type ApiError = { error: string };
