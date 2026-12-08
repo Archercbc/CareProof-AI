@@ -676,7 +676,30 @@ button:focus:not(:focus-visible) { outline: none; }
 .month-grid__marks { display: flex; flex-wrap: wrap; gap: 3px; }
 .month-grid__marks i { display: grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; color: #fff; }
 .day-detail { padding: 6px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
-.body-intro .status-message strong { color: var(--teal-dark); }
+.body-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; color: var(--nav); }
+.body-dates span { display: flex; flex-wrap: wrap; gap: 0 7px; align-items: baseline; }
+.body-dates time { font-weight: 700; }
+.body-measures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; }
+.body-measure { display: grid; grid-template-rows: auto 1fr auto auto; align-content: start; padding: 20px; }
+.body-measure header { display: flex; align-items: center; gap: 14px; }
+.body-measure header h2 { font-size: 23px; }
+.body-measure__icon { display: grid; place-items: center; flex: 0 0 56px; height: 56px; border-radius: 15px; color: #234e68; background: #deeff7; }
+.body-measure__hint, .body-source { color: var(--muted); font-size: 16px; }
+.body-measure__hint { margin-top: 10px; }
+.body-measure__change { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .27em; margin: 16px 0 12px; color: #214a63; font-size: 24px; font-weight: 750; line-height: 1.35; }
+.body-measure__change small { font-size: 17px; }
+.body-measure__readings { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 16px; }
+.body-measure__readings > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.body-measure__readings dt { color: var(--muted); }
+.body-measure__readings dd { display: grid; grid-column: span 2; grid-template-columns: subgrid; align-items: center; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.body-measure__readings small { font-size: .94em; }
+.body-measure__track { overflow: hidden; height: 8px; border-radius: 8px; background: #edf1f2; }
+.body-measure__track i { display: block; height: 100%; border-radius: inherit; background: #83949e; }
+.body-measure__readings > div:last-child i { background: #386882; }
+@media (max-width: 600px) {
+  .body-dates { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .body-dates svg { grid-row: span 2; }
+}
 
 /* ===== 家屬頁 ===== */
 .family-hero {

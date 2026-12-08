@@ -16,7 +16,7 @@ export const rolePages: Record<Role, PageEntry[]> = {
   elder: [
     { id: 'elder-today', label: '今天的運動', icon: 'home', title: '今天的運動', lead: '完成多少、做得如何、下一步做什麼。' },
     { id: 'elder-history', label: '運動日曆', icon: 'calendar', title: '運動日曆', lead: '這個月每一天動了什麼。' },
-    { id: 'elder-body', label: '身體變化', icon: 'body', title: '身體變化', lead: '和剛開始運動時相比，哪些地方進步了。' },
+    { id: 'elder-body', label: '身體變化', icon: 'body', title: '身體變化', lead: '看看最近的量測，和第一次相比有什麼變化。' },
   ],
   family: [
     { id: 'family-overview', label: '家人近況', icon: 'family', title: '家人近況', lead: '最近是否持續運動、有沒有需要注意的事。' },

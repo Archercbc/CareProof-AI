@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { CareTask, DemoSnapshot, Session } from '../shared/demo.js';
-import { CompareBar, MetricLanes, WeekBars, ZoneBar } from './charts';
+import type { Baseline, CareTask, DemoSnapshot, Session } from '../shared/demo.js';
+import { MetricLanes, WeekBars, ZoneBar } from './charts';
 import { Icon, type IconName } from './icon';
 import {
   compactDate, equipmentInfo, kcal, latestFirst, metsPlain, previousWeek, weekday, weeklyActivity, weekSummary, zoneMinutes,
@@ -291,24 +291,62 @@ export function ElderHistory({ snapshot }: { snapshot: DemoSnapshot }) {
   );
 }
 
+const bodyMeasures = [
+  { key: 'gripKg', icon: 'grip', label: '手的握力', hint: '提菜籃、轉開瓶蓋時用到的力氣。', unit: '公斤', max: 30 },
+  { key: 'sitToStand', icon: 'chairRise', label: '從椅子站起來', hint: '30 秒內能從椅子站起來幾次。', unit: '次', max: 20 },
+  { key: 'vo2max', icon: 'lungs', label: '心肺耐力', hint: '看運動時，身體最多能用多少氧氣。', unit: 'mL/kg/min', max: 25 },
+  { key: 'muscleKg', icon: 'muscle', label: '肌肉量', hint: '身體裡的肌肉有多重。', unit: '公斤', max: 25 },
+  { key: 'bodyFatPct', icon: 'bodyFat', label: '體脂肪比例', hint: '體重裡有多少是脂肪。', unit: '%', max: 40 },
+  { key: 'restingBpm', icon: 'heart', label: '休息時的心跳', hint: '安靜坐著時，一分鐘心跳幾下。', unit: '下／分', max: 90 },
+] as const satisfies ReadonlyArray<{ key: keyof Baseline; icon: IconName; label: string; hint: string; unit: string; max: number }>;
+
+const bodyNumber = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
+
+function BodyMeasure({ measure, first, latest }: { measure: (typeof bodyMeasures)[number]; first: number; latest: number }) {
+  const { label, icon, hint, unit, max } = measure;
+  const change = Number.isFinite(first) && Number.isFinite(latest) ? Math.round((latest - first) * 10) / 10 : null;
+  const scale = Math.max(max, Number.isFinite(first) ? first : 0, Number.isFinite(latest) ? latest : 0);
+  const readings = [{ when: '第一次', value: first }, { when: '最近', value: latest }];
+
+  return <article className="card body-measure">
+    <header><span className="body-measure__icon"><Icon name={icon} size={38} /></span><h2>{label}</h2></header>
+    <p className="body-measure__hint">{hint}</p>
+    <p className="body-measure__change">
+      {change === null ? '資料不足，暫時無法比較' : change === 0 ? '和第一次一樣' : <>
+        <span aria-hidden="true">{change > 0 ? '↑' : '↓'}</span>
+        {change > 0 ? '多了' : '少了'} {Math.abs(change)} <small>{unit === '%' ? '個百分點' : unit}</small>
+      </>}
+    </p>
+    <dl className="body-measure__readings">
+      {readings.map(({ when, value }) => <div key={when}>
+        <dt>{when}</dt>
+        <dd>
+          <span className="body-measure__track" aria-hidden="true">{Number.isFinite(value) && <i style={{ width: `${100 * value / scale}%` }} />}</span>
+          <span>{Number.isFinite(value) ? <>{bodyNumber.format(value)} <small>{unit}</small></> : '未量測'}</span>
+        </dd>
+      </div>)}
+    </dl>
+  </article>;
+}
+
 export function ElderBody({ snapshot }: { snapshot: DemoSnapshot }) {
-  const [before, after] = snapshot.baselines;
-  if (!before || !after) return <section className="card"><p className="status-message">還沒有前後測紀錄。</p></section>;
+  const readings = [...snapshot.baselines].sort((a, b) => a.date.localeCompare(b.date));
+  if (readings.length < 2) return <section className="card"><p>
+    {readings.length === 0 ? '目前還沒有身體量測紀錄。' : '目前只有第一次量測，等下次量測就能比較變化。'}
+  </p></section>;
+  const first = readings[0];
+  const latest = readings[readings.length - 1];
   return (
     <div className="dashboard-stack">
-      <section className="card body-intro">
-        <CardTitle title={`${before.label} → ${after.label}`} detail={`${displayTime(before.date)} 與 ${displayTime(after.date)}・${after.source}`} icon="body" />
-        <p className="status-message">和剛開始運動時相比，<strong>握力多了 {Math.round((after.gripKg - before.gripKg) * 10) / 10} 公斤</strong>，30 秒內能從椅子站起來 <strong>{after.sitToStand} 次</strong>（原本 {before.sitToStand} 次）。</p>
-      </section>
-      <div className="compare-grid">
-        <CompareBar label="握力" unit="公斤" before={before.gripKg} after={after.gripKg} max={30} plain="手的力氣，開罐子、提菜籃都會用到" />
-        <CompareBar label="30 秒坐站" unit="次" before={before.sitToStand} after={after.sitToStand} max={20} plain="腿的力氣，起身、上下樓梯都會用到" />
-        <CompareBar label="心肺耐力" unit="" before={before.vo2max} after={after.vo2max} max={25} plain="最大攝氧量（VO₂max），數字越大越不容易喘" />
-        <CompareBar label="肌肉量" unit="公斤" before={before.muscleKg} after={after.muscleKg} max={25} plain="InBody 體組成量測" />
-        <CompareBar label="體脂肪" unit="%" before={before.bodyFatPct} after={after.bodyFatPct} max={40} better="down" plain="身體脂肪所占比例" />
-        <CompareBar label="安靜心跳" unit="下/分" before={before.restingBpm} after={after.restingBpm} max={90} better="down" plain="坐著休息時的心跳" />
+      <div className="body-dates">
+        <Icon name="calendar" size={24} />
+        <span>{first.label} <time dateTime={first.date}>{displayTime(first.date)}</time></span>
+        <span>{latest.label} <time dateTime={latest.date}>{displayTime(latest.date)}</time></span>
       </div>
-      <p className="muted">量測由專業人員執行；變化的原因與意義，請由醫療人員或教練說明。</p>
+      <div className="body-measures">
+        {bodyMeasures.map((measure) => <BodyMeasure key={measure.key} measure={measure} first={first[measure.key]} latest={latest[measure.key]} />)}
+      </div>
+      <p className="body-source">量測來源為{latest.source}。想了解這些變化，可以問教練或醫療人員。</p>
     </div>
   );
 }
