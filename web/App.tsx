@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AuthSession, AuthorizedSnapshot, RelationshipView } from '../shared/access.js';
-import type { ActionRequest, Role, VerifyMode, VerifyResult } from '../shared/demo.js';
+import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { Assistant } from './Assistant';
 import { RequestError, post, problemText, request } from './client';
 import { CareTeam } from './CareTeam';
@@ -187,6 +187,12 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
     if (result) setSnapshot(result);
   }
 
+  async function logSessions(entries: SessionDraft[]) {
+    const result = await perform(() => post<AuthorizedSnapshot>('/api/sessions', { entries }));
+    if (result) setSnapshot(result);
+    return Boolean(result);
+  }
+
   function verify(versionId: string, mode: VerifyMode) {
     return perform(() => post<VerifyResult>('/api/verify', { role, versionId, mode }));
   }
@@ -227,7 +233,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
       case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
-      case 'care-service': return <CareService snapshot={snapshot} />;
+      case 'care-service': return <CareService snapshot={snapshot} busy={busy} onLog={logSessions} />;
       case 'coach-sessions': return <CoachSessions snapshot={snapshot} />;
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;

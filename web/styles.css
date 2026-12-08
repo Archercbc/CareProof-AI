@@ -765,6 +765,10 @@ button:focus:not(:focus-visible) { outline: none; }
 .safety-flow__done { color: var(--ink) !important; background: #fbefe9 !important; }
 .safety-flow__done > span { color: #fff; background: var(--shu) !important; }
 .service-note { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #f3efe5; }
+.log-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px 14px; margin-top: 14px; }
+.log-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.log-csv { margin-top: 16px; }
+.log-csv input[type="file"] { padding: 8px 10px; cursor: pointer; }
 .compact-select { width: auto !important; min-height: 36px !important; padding: 6px 10px !important; font-size: 13px; }
 .row-missing td { color: var(--amber-text); background: #fbf2df; }
 .quality-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }

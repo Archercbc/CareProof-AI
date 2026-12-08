@@ -13,6 +13,7 @@ import type {
   SafetyAlert,
   Sample,
   Session,
+  SessionDraft,
   StrengthSet,
   TimelineEntry,
   VerifyRequest,
@@ -379,6 +380,83 @@ function storeVersion(
   };
 }
 
+function nextSequence(list: readonly Session[]) {
+  return list.reduce((max, item) => {
+    const match = /^TSX-(\d+)$/.exec(item.id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0) + 1;
+}
+
+function sessionKey(item: { date: string; time: string; equipment: Equipment }) {
+  return `${item.date}|${item.time}|${item.equipment}`;
+}
+
+// 登錄值拉成平坦的逐分鐘取樣，讓既有圖表畫得出來；沒填心率就整場留空
+function loggedSession(draft: SessionDraft, sequence: number): Session {
+  const { equipment, durationMinutes, resistance, rpm, bpm, rpe } = draft;
+  const missing = bpm === null;
+  const samples: Sample[] = Array.from({ length: durationMinutes + 1 }, (_, minute) => {
+    if (equipment === 'strength') {
+      const kg = draft.strength?.concentricKg ?? resistance;
+      const working = minute > 0 && minute < durationMinutes;
+      const watts = working ? Math.round(28 + kg * 0.6) : 0;
+      return {
+        minute,
+        bpm,
+        rpm: null,
+        watts,
+        resistance: kg,
+        mets: working ? 3.1 : 1.8,
+        spo2: null,
+      };
+    }
+    const cadence = rpm ?? 0;
+    const watts = Math.round(cadence * resistance * (equipment === 'arm' ? 0.22 : 0.3));
+    return {
+      minute,
+      bpm,
+      rpm: cadence,
+      watts,
+      resistance,
+      mets: round1(metsFromWatts(equipment, watts)),
+      spo2: null,
+    };
+  });
+  const active = samples.slice(0, -1);
+  const bpms = samples.map((sample) => sample.bpm);
+  const presentBpm = bpms.filter((value): value is number => value !== null);
+  const avgBpm = average(bpms);
+  const avgRpm = average(samples.map((sample) => sample.rpm));
+  const avgWatts = average(active.map((sample) => sample.watts));
+  const label = equipment === 'arm' ? '手搖機' : '坐姿騎乘';
+  return {
+    id: `TSX-${String(sequence).padStart(3, '0')}`,
+    date: draft.date,
+    time: draft.time,
+    equipment,
+    durationMinutes,
+    targetMinutes: plan.minutesPerSession,
+    missingMinutes: missing ? durationMinutes : 0,
+    gap: missing ? { fromMinute: 0, toMinute: durationMinutes } : null,
+    samples,
+    source: `居服員登錄・${devices[equipment]}`,
+    conditions: equipment === 'strength' ? '數位重訓・向心離心模式' : `${label}・阻力 ${resistance}`,
+    avgBpm: avgBpm === null ? null : Math.round(avgBpm),
+    peakBpm: presentBpm.length ? Math.max(...presentBpm) : null,
+    avgRpm: avgRpm === null ? null : Math.round(avgRpm),
+    avgWatts: avgWatts === null ? null : Math.round(avgWatts),
+    avgMets: round1(average(active.map((sample) => sample.mets)) ?? 1),
+    workKj: round1(active.reduce((sum, sample) => sum + (sample.watts ?? 0) * 60, 0) / 1000),
+    rpe,
+    before: null,
+    after: null,
+    strength: draft.strength
+      ? [{ exercise: draft.strength.exercise, sets: 1, reps: 10, concentricKg: draft.strength.concentricKg, eccentricKg: draft.strength.eccentricKg }]
+      : [],
+    stoppedEarly: false,
+  };
+}
+
 function initialState() {
   const salt = randomBytes(16).toString('hex');
   const sourceDigest = digestSource(salt, scenario);
@@ -399,6 +477,9 @@ function initialState() {
   return {
     salt,
     sourceDigest,
+    sessions: [...sessions],
+    extraIntake: [] as IntakeRecord[],
+    extraAlerts: [] as SafetyAlert[],
     task: null as CareTask | null,
     help: null as HelpRequest | null,
     timeline,
@@ -429,11 +510,11 @@ export function createDemo() {
       person: { name: elder, age: 77, id: 'CP-001', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
       scenarioSessionId: scenario.id,
       followUpSessionId: nextSession.id,
-      sessions,
+      sessions: state.sessions,
       plan,
       baselines,
-      alerts,
-      intake,
+      alerts: [...alerts, ...state.extraAlerts],
+      intake: [...intake, ...state.extraIntake],
       agentLog: [...state.agentLog].sort((left, right) => right.time.localeCompare(left.time)),
       task: state.task,
       help: state.help,
@@ -519,6 +600,51 @@ export function createDemo() {
     log('2026-11-20T09:46:00+08:00', 'care', 'human', '求助已有人接手', '居服員已在工作台確認接手。');
   }
 
+  function recordSessions(entries: SessionDraft[]) {
+    const seen = new Set(state.sessions.map(sessionKey));
+    for (const entry of entries) {
+      const key = sessionKey(entry);
+      if (seen.has(key)) throw new DemoError(409, '同一日期、時間與器材的場次已經登錄過。');
+      seen.add(key);
+    }
+    let sequence = nextSequence(state.sessions);
+    const created: Session[] = [];
+    const newIntake: IntakeRecord[] = [];
+    const newAlerts: SafetyAlert[] = [];
+    for (const entry of entries) {
+      const session = loggedSession(entry, sequence);
+      sequence += 1;
+      created.push(session);
+      const receivedAt = `${entry.date}T${entry.time}:00+08:00`;
+      newIntake.push({
+        id: `INT-${String(intake.length + state.extraIntake.length + newIntake.length + 1).padStart(2, '0')}`,
+        receivedAt,
+        device: session.source,
+        sessionId: session.id,
+        check: 'complete',
+        handling: entry.bpm === null ? '居服員登錄，未填心率，整場標為缺測，不補值' : '居服員登錄，通過檢查',
+        display: '納入三類報表與趨勢比較',
+      });
+      if (entry.bpm !== null && entry.bpm > plan.bpmCeiling) {
+        newAlerts.push({
+          id: `ALT-${String(alerts.length + state.extraAlerts.length + newAlerts.length + 1).padStart(2, '0')}`,
+          sessionId: session.id,
+          time: receivedAt,
+          level: 'watch',
+          title: '登錄心率高於安排上限',
+          detail: `登錄心率 ${entry.bpm}，高於醫療團隊設定的上限 ${plan.bpmCeiling}。已記錄，不自動停止運動。`,
+          rule: `心率高於 ${plan.bpmCeiling} → 標示留意，不自動停止`,
+          notified: caregiver,
+          resolution: '已記錄，留待人員查看。',
+        });
+      }
+    }
+    state.sessions = [...created, ...state.sessions];
+    state.extraIntake.push(...newIntake);
+    state.extraAlerts.push(...newAlerts);
+    return snapshot();
+  }
+
   function apply(request: ActionRequest) {
     switch (request.action) {
       case 'reset': state = initialState(); break;
@@ -551,5 +677,5 @@ export function createDemo() {
     };
   }
 
-  return { snapshot, apply, verify };
+  return { snapshot, apply, verify, recordSessions };
 }

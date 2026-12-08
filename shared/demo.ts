@@ -57,6 +57,19 @@ export type Session = {
   stoppedEarly: boolean;
 };
 
+// 居服員登錄的一場。心率留空代表整場缺測，不由系統補值
+export type SessionDraft = {
+  date: string;
+  time: string;
+  equipment: Equipment;
+  durationMinutes: number;
+  resistance: number;
+  rpm: number | null;
+  bpm: number | null;
+  rpe: number;
+  strength: { exercise: string; concentricKg: number; eccentricKg: number } | null;
+};
+
 // 前測與後測：體組成、握力、心肺、下肢肌力
 export type Baseline = {
   date: string;
