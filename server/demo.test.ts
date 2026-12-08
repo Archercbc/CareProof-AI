@@ -361,3 +361,42 @@ test('主動求助等候居服接手，重設個案活動保留授權', async (t
   assert.equal(reset.help, null);
   assert.deepEqual(await elder.relationships(), relationships);
 });
+
+test('居服員可登錄新場次，重設後回到原本 13 場', async (t) => {
+  const api = await fixture(t);
+  const care = await api.login('care');
+  const family = await api.login('family');
+  const coach = await api.login('coach');
+  const elder = await api.login('elder');
+  const draft = {
+    date: '2026-12-08',
+    time: '09:40',
+    equipment: 'cycle',
+    durationMinutes: 20,
+    resistance: 2,
+    rpm: 48,
+    bpm: 96,
+    rpe: 4,
+    strength: null,
+  };
+  await coach.request<ApiError>('/sessions', { entries: [draft] }, 403);
+  await care.request<ApiError>('/sessions', { entries: [] }, 400);
+  const logged = await care.request<AuthorizedSnapshot>('/sessions', { entries: [draft] });
+  assert.equal(logged.sessions.length, 14);
+  const familyView = (await family.snapshot()).sessions.find((item) => item.date === '2026-12-08');
+  assert(familyView);
+  assert.equal(familyView.time, '09:40');
+  assert.equal(familyView.durationMinutes, 20);
+  assert.equal(familyView.samples.length, 0);
+  assert.equal(familyView.avgBpm, null);
+  const coachView = (await coach.snapshot()).sessions.find((item) => item.id === 'TSX-014');
+  assert(coachView);
+  assert.equal(coachView.avgBpm, 96);
+  assert.equal(coachView.samples[0]?.bpm, 96);
+  assert.ok(coachView.samples.length > 1);
+  await care.request<ApiError>('/sessions', { entries: [draft] }, 409);
+  assert.equal((await care.snapshot()).sessions.length, 14);
+  const reset = await elder.action({ role: 'elder', action: 'reset' });
+  assert.equal(reset.sessions.length, 13);
+  assert.equal(reset.sessions.some((item) => item.date === '2026-12-08'), false);
+});

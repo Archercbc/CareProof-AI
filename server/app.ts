@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import express, { type ErrorRequestHandler, type Request } from 'express';
 import type { Account, AuthSession, Review, ShareDays } from '../shared/access.js';
-import type { ActionRequest, ApiError, Role, VerifyRequest } from '../shared/demo.js';
+import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
 import { createAccess, requireOwner, sessionLifetime } from './access.js';
 import { createDemo, DemoError } from './demo.js';
 import { chatReply, project } from './workspace.js';
@@ -62,6 +62,77 @@ function readAction(input: unknown, account: Account): ActionRequest {
     return { role: account.role, action, note: readText(body.note, 120, '請輸入 1 至 120 字的配戴情況。') };
   }
   return { role: account.role, action };
+}
+
+function readInteger(value: unknown, min: number, max: number, label: string) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new DemoError(400, label);
+  }
+  return value;
+}
+
+function readDate(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new DemoError(400, '請輸入有效日期。');
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    throw new DemoError(400, '請輸入有效日期。');
+  }
+  return value;
+}
+
+function readClock(value: unknown) {
+  if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new DemoError(400, '請輸入有效時間。');
+  return value;
+}
+
+function readEquipment(value: unknown): Equipment {
+  if (value === 'cycle' || value === 'arm' || value === 'strength') return value;
+  throw new DemoError(400, '請選擇騎乘訓練台、手搖機或數位重訓。');
+}
+
+function readOptionalBpm(value: unknown) {
+  if (value === null) return null;
+  return readInteger(value, 30, 220, '心率請留空，或輸入 30 至 220。');
+}
+
+function readSessionDraft(input: unknown): SessionDraft {
+  const body = readObject(input);
+  const equipment = readEquipment(body.equipment);
+  const strength = equipment === 'strength' ? readObject(body.strength) : null;
+  if (equipment !== 'strength' && body.strength != null) {
+    throw new DemoError(400, '只有數位重訓需要填寫動作與公斤數。');
+  }
+  return {
+    date: readDate(body.date),
+    time: readClock(body.time),
+    equipment,
+    durationMinutes: readInteger(body.durationMinutes, 1, 180, '請輸入 1 至 180 的運動分鐘。'),
+    resistance: equipment === 'strength' ? 0 : readInteger(body.resistance, 1, 40, '請輸入 1 至 40 的阻力。'),
+    rpm: equipment === 'strength' ? null : readInteger(body.rpm, 1, 200, '請輸入 1 至 200 的踏頻。'),
+    bpm: readOptionalBpm(body.bpm),
+    rpe: readInteger(body.rpe, 0, 10, '請輸入 0 至 10 的自覺費力。'),
+    strength: strength && {
+      exercise: readText(strength.exercise, 40, '請輸入 1 至 40 字的動作名稱。'),
+      concentricKg: readInteger(strength.concentricKg, 1, 200, '請輸入 1 至 200 的向心公斤。'),
+      eccentricKg: readInteger(strength.eccentricKg, 1, 200, '請輸入 1 至 200 的離心公斤。'),
+    },
+  };
+}
+
+function readSessionDrafts(input: unknown) {
+  const body = readObject(input);
+  if (!Array.isArray(body.entries) || body.entries.length < 1 || body.entries.length > 20) {
+    throw new DemoError(400, '請登錄 1 至 20 筆運動場次。');
+  }
+  return body.entries.map((entry, index) => {
+    try {
+      return readSessionDraft(entry);
+    } catch (error) {
+      if (error instanceof DemoError) throw new DemoError(error.status, `第 ${index + 1} 筆：${error.message}`);
+      throw error;
+    }
+  });
 }
 
 function readVerification(input: unknown, account: Account): VerifyRequest {
@@ -216,6 +287,14 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
   app.get('/api/demo', (request, response) => {
     const { owner, link } = requireCase(request);
     response.json(project(demo.snapshot(), owner, link, reviews));
+  });
+  app.post('/api/sessions', (request, response) => {
+    const { account, owner, link } = requireCase(request);
+    if (account.role !== 'care' || !link?.scopes.includes('care-workflow')) {
+      throw new DemoError(403, '目前帳號沒有照護工作權限。');
+    }
+    const entries = readSessionDrafts(request.body);
+    response.json(project(demo.recordSessions(entries), owner, link, reviews));
   });
   app.post('/api/actions', (request, response) => {
     const { account, owner, link } = requireCase(request);

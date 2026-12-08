@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { AuthorizedSnapshot } from '../shared/access.js';
-import type { CareStatus, DemoSnapshot, SafetyAlert, Session, VerifyMode, VerifyResult } from '../shared/demo.js';
+import type { CareStatus, DemoSnapshot, Equipment, SafetyAlert, Session, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { MetricLanes, TrendChart } from './charts';
 import { Icon } from './icon';
 import { compactDate, equipmentInfo, latestFirst, minutesOverCeiling, recordedPercent, weekday, weekStart, weekSummary, zoneMinutes } from './sessionAnalytics';
@@ -254,7 +254,168 @@ function downloadCsv(rows: string[][], name: string) {
   URL.revokeObjectURL(url);
 }
 
-export function CareService({ snapshot }: { snapshot: DemoSnapshot }) {
+const equipmentByLabel: Record<string, Equipment> = {
+  騎乘訓練台: 'cycle',
+  手搖機: 'arm',
+  數位重訓: 'strength',
+};
+
+function wholeNumber(value: string, label: string) {
+  const text = value.trim();
+  if (!/^\d+$/.test(text)) throw new Error(`${label}須為整數。`);
+  return Number(text);
+}
+
+function splitCsv(line: string) {
+  return line.split(',').map((cell) => cell.trim());
+}
+
+// 標題列固定，數位重訓可在後面加動作與向心、離心公斤
+function parseSessionCsv(text: string): SessionDraft[] {
+  const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2) throw new Error('請貼上標題列與至少一筆場次。');
+  if (lines.length > 21) throw new Error('一次最多匯入 20 筆。');
+  const header = splitCsv(lines[0]);
+  const expected = ['日期', '時間', '器材', '運動分鐘', '阻力', '踏頻', '心率', '自覺費力'];
+  if (expected.some((name, index) => header[index] !== name)) {
+    throw new Error('標題列須為：日期,時間,器材,運動分鐘,阻力,踏頻,心率,自覺費力。');
+  }
+  return lines.slice(1).map((line, index) => {
+    try {
+      const cells = splitCsv(line);
+      const equipment = equipmentByLabel[cells[2] ?? ''];
+      if (!equipment) throw new Error('器材請填騎乘訓練台、手搖機或數位重訓。');
+      const bpmText = cells[6] ?? '';
+      return {
+        date: cells[0] ?? '',
+        time: cells[1] ?? '',
+        equipment,
+        durationMinutes: wholeNumber(cells[3] ?? '', '運動分鐘'),
+        resistance: equipment === 'strength' ? 0 : wholeNumber(cells[4] ?? '', '阻力'),
+        rpm: equipment === 'strength' ? null : wholeNumber(cells[5] ?? '', '踏頻'),
+        bpm: bpmText === '' ? null : wholeNumber(bpmText, '心率'),
+        rpe: wholeNumber(cells[7] ?? '', '自覺費力'),
+        strength: equipment === 'strength' ? {
+          exercise: cells[8] ?? '',
+          concentricKg: wholeNumber(cells[9] ?? '', '向心公斤'),
+          eccentricKg: wholeNumber(cells[10] ?? '', '離心公斤'),
+        } : null,
+      };
+    } catch (problem) {
+      const detail = problem instanceof Error ? problem.message : '格式不正確。';
+      throw new Error(`第 ${index + 1} 列：${detail}`);
+    }
+  });
+}
+
+function SessionLog({ busy, onLog }: { busy: boolean; onLog: (entries: SessionDraft[]) => Promise<boolean> }) {
+  const [date, setDate] = useState('2026-12-08');
+  const [time, setTime] = useState('09:40');
+  const [equipment, setEquipment] = useState<Equipment>('cycle');
+  const [durationMinutes, setDurationMinutes] = useState('20');
+  const [resistance, setResistance] = useState('2');
+  const [rpm, setRpm] = useState('48');
+  const [bpm, setBpm] = useState('96');
+  const [rpe, setRpe] = useState('4');
+  const [exercise, setExercise] = useState('坐姿推胸');
+  const [concentricKg, setConcentricKg] = useState('8');
+  const [eccentricKg, setEccentricKg] = useState('10');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+
+  function oneDraft(): SessionDraft {
+    return {
+      date,
+      time,
+      equipment,
+      durationMinutes: wholeNumber(durationMinutes, '運動分鐘'),
+      resistance: equipment === 'strength' ? 0 : wholeNumber(resistance, '阻力'),
+      rpm: equipment === 'strength' ? null : wholeNumber(rpm, '踏頻'),
+      bpm: bpm.trim() === '' ? null : wholeNumber(bpm, '心率'),
+      rpe: wholeNumber(rpe, '自覺費力'),
+      strength: equipment === 'strength' ? {
+        exercise: exercise.trim(),
+        concentricKg: wholeNumber(concentricKg, '向心公斤'),
+        eccentricKg: wholeNumber(eccentricKg, '離心公斤'),
+      } : null,
+    };
+  }
+
+  async function submitOne(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError('');
+    setDone('');
+    try {
+      const ok = await onLog([oneDraft()]);
+      if (ok) setDone('已登錄這一場，下方服務表與其他角色的場次清單會看得到。');
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : '請檢查欄位。');
+    }
+  }
+
+  // 選到檔案就讀取內容並匯入，讀完清空選擇，同一檔可以再選一次
+  async function importFile(file: File | undefined, input: HTMLInputElement) {
+    setError('');
+    setDone('');
+    if (!file) return;
+    try {
+      const entries = parseSessionCsv(await file.text());
+      const ok = await onLog(entries);
+      if (ok) setDone(`已從 ${file.name} 匯入 ${entries.length} 場。`);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : '請檢查表格。');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  return (
+    <section className="card">
+      <CardTitle title="登錄新的一場" detail="單筆填寫，或選擇 CSV 檔（含標題列，最多 20 筆）" icon="file" />
+      <form className="log-grid" onSubmit={(event) => void submitOne(event)}>
+        <label className="field">日期<input type="date" value={date} onChange={(event) => setDate(event.target.value)} required /></label>
+        <label className="field">時間<input type="time" value={time} onChange={(event) => setTime(event.target.value)} required /></label>
+        <label className="field">器材
+          <select value={equipment} onChange={(event) => setEquipment(event.target.value as Equipment)}>
+            <option value="cycle">騎乘訓練台</option>
+            <option value="arm">手搖機</option>
+            <option value="strength">數位重訓</option>
+          </select>
+        </label>
+        <label className="field">運動分鐘<input inputMode="numeric" value={durationMinutes} onChange={(event) => setDurationMinutes(event.target.value)} required /></label>
+        {equipment !== 'strength' && (
+          <>
+            <label className="field">阻力<input inputMode="numeric" value={resistance} onChange={(event) => setResistance(event.target.value)} required /></label>
+            <label className="field">踏頻<input inputMode="numeric" value={rpm} onChange={(event) => setRpm(event.target.value)} required /></label>
+          </>
+        )}
+        <label className="field">心率<input inputMode="numeric" value={bpm} placeholder="可空白，不補值" onChange={(event) => setBpm(event.target.value)} /></label>
+        <label className="field">自覺費力 0–10<input inputMode="numeric" value={rpe} onChange={(event) => setRpe(event.target.value)} required /></label>
+        {equipment === 'strength' && (
+          <>
+            <label className="field">動作<input value={exercise} onChange={(event) => setExercise(event.target.value)} required /></label>
+            <label className="field">向心公斤<input inputMode="numeric" value={concentricKg} onChange={(event) => setConcentricKg(event.target.value)} required /></label>
+            <label className="field">離心公斤<input inputMode="numeric" value={eccentricKg} onChange={(event) => setEccentricKg(event.target.value)} required /></label>
+          </>
+        )}
+        <div className="log-actions">
+          <button className="button button--primary" type="submit" disabled={busy}>登錄這一場</button>
+        </div>
+      </form>
+      <label className="field log-csv">選擇 CSV 檔
+        <input type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => void importFile(event.target.files?.[0], event.target)} />
+      </label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {done && <p className="status-message" role="status">{done}</p>}
+    </section>
+  );
+}
+
+export function CareService({ snapshot, busy, onLog }: {
+  snapshot: DemoSnapshot;
+  busy: boolean;
+  onLog: (entries: SessionDraft[]) => Promise<boolean>;
+}) {
   const sessions = latestFirst(snapshot.sessions);
   const reached = sessions.filter((item) => item.durationMinutes >= item.targetMinutes).length;
   const minutes = sessions.reduce((sum, item) => sum + item.durationMinutes, 0);
@@ -272,6 +433,7 @@ export function CareService({ snapshot }: { snapshot: DemoSnapshot }) {
 
   return (
     <div className="dashboard-stack">
+      <SessionLog busy={busy} onLog={onLog} />
       <div className="metrics metrics--four">
         <Metric label="服務場次" value={sessions.length} unit="場" icon="calendar" />
         <Metric label="累積運動" value={minutes} unit="分鐘" icon="clock" />
