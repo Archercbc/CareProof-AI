@@ -22,9 +22,8 @@ import type {
 } from '../shared/demo.js';
 
 const caregiver = '林怡君（居服員）';
-const elder = '王奶奶';
 const device = 'T-SoX 智慧訓練台';
-const bodyMassKg = 57;
+const primaryWeightKg = 57;
 
 const devices: Record<Equipment, string> = {
   cycle: device,
@@ -34,6 +33,7 @@ const devices: Record<Equipment, string> = {
 
 type SessionSpec = {
   sequence: number;
+  weightKg?: number;
   date: string;
   time?: string;
   equipment: Equipment;
@@ -53,7 +53,7 @@ const average = (values: (number | null)[]) => {
 };
 
 // ACSM 代謝公式：由功率推估攝氧量，再換算成 METs（運動強度估計值）
-function metsFromWatts(equipment: Equipment, watts: number) {
+function metsFromWatts(equipment: Equipment, watts: number, bodyMassKg: number) {
   const work = watts * 6.12;
   if (equipment === 'arm') return (3 * work / bodyMassKg + 3.5) / 3.5;
   return (1.8 * work / bodyMassKg + 7) / 3.5;
@@ -95,7 +95,7 @@ function makeSession(spec: SessionSpec): Session {
       rpm = Math.round(cadenceBase + 8 * effort + wobble(minute));
       resistance = load;
       watts = Math.round(rpm * load * (equipment === 'arm' ? 0.22 : 0.3) * effort);
-      mets = metsFromWatts(equipment, watts);
+      mets = metsFromWatts(equipment, watts, spec.weightKg ?? primaryWeightKg);
     }
 
     // 提早停止的場次心率持續爬升，第 9 分鐘首次超過上限
@@ -290,6 +290,39 @@ const initialAgentLog: AgentEntry[] = [
 const importedAt = '2026-11-18T10:00:02+08:00';
 const initialDescription = '匯入運動紀錄並標記第 8 至 12 分鐘心率缺測';
 
+type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts' | 'intake' | 'agentLog'> & {
+  scenario: Session;
+  followUp: Session;
+  plan: ExercisePlan;
+  weightKg: number;
+  description: string;
+  sharedWith: readonly string[];
+};
+
+export function demoCaseSeeds(): CaseSeed[] {
+  const profiles = [
+    { id: 'CP-002', name: '陳伯伯', age: 81, heightCm: 166, weightKg: 64, condition: '居家騎乘追蹤（虛構）', equipment: 'cycle', minutes: 20, sharedWith: ['care', 'coach'] },
+    { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '上肢活動追蹤（虛構）', equipment: 'arm', minutes: 15, sharedWith: ['care', 'medical'] },
+    { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength', minutes: 18, sharedWith: ['coach', 'medical'] },
+  ] as const;
+  const additional = profiles.map(({ equipment, minutes, weightKg, sharedWith, ...person }, index) => {
+    const sequence = (index + 1) * 100;
+    const spec = { equipment, weightKg, durationMinutes: minutes };
+    const first = makeSession({ ...spec, sequence, date: '2026-11-18' });
+    const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19' });
+    return {
+      person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
+      plan: { ...plan, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
+      baselines: [], alerts: [], intake: [], agentLog: [], description: '匯入居家運動示範紀錄',
+    };
+  });
+  return [{
+    person: { id: 'CP-001', name: '王奶奶', age: 77, heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
+    scenario, followUp: nextSession, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
+    weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach'], description: initialDescription,
+  }, ...additional];
+}
+
 type CareAction = 'accept' | 'adjust' | 'followup' | 'close';
 
 const careSteps = {
@@ -314,7 +347,7 @@ const careSteps = {
     to: 'followup',
     time: '2026-11-19T10:05:00+08:00',
     title: '已完成回訪',
-    detail: `居服員核對下一場運動 ${nextSession.id} 的紀錄，該場心率資料完整。`,
+    detail: '居服員已核對下一場運動紀錄。',
     requirement: '請先登記配戴處理，再記錄下一場回訪。',
   },
   close: {
@@ -392,7 +425,7 @@ function sessionKey(item: { date: string; time: string; equipment: Equipment }) 
 }
 
 // 登錄值拉成平坦的逐分鐘取樣，讓既有圖表畫得出來；沒填心率就整場留空
-function loggedSession(draft: SessionDraft, sequence: number): Session {
+function loggedSession(draft: SessionDraft, sequence: number, seed: CaseSeed): Session {
   const { equipment, durationMinutes, resistance, rpm, bpm, rpe } = draft;
   const missing = bpm === null;
   const samples: Sample[] = Array.from({ length: durationMinutes + 1 }, (_, minute) => {
@@ -418,7 +451,7 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
       rpm: cadence,
       watts,
       resistance,
-      mets: round1(metsFromWatts(equipment, watts)),
+      mets: round1(metsFromWatts(equipment, watts, seed.weightKg)),
       spo2: null,
     };
   });
@@ -435,7 +468,7 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
     time: draft.time,
     equipment,
     durationMinutes,
-    targetMinutes: plan.minutesPerSession,
+    targetMinutes: seed.plan.minutesPerSession,
     missingMinutes: missing ? durationMinutes : 0,
     gap: missing ? { fromMinute: 0, toMinute: durationMinutes } : null,
     samples,
@@ -457,59 +490,61 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
   };
 }
 
-function initialState() {
+function initialState(seed: CaseSeed) {
   const salt = randomBytes(16).toString('hex');
-  const sourceDigest = digestSource(salt, scenario);
+  const sourceDigest = digestSource(salt, seed.scenario);
   const timeline: TimelineEntry[] = [{
     id: 'EVT-01',
     time: importedAt,
-    actor: device,
+    actor: seed.scenario.source,
     title: '運動紀錄已匯入',
-    detail: '運動完成 20 分鐘，心率缺測 4 分鐘。保留原始缺口。',
+    detail: seed.scenario.missingMinutes
+      ? `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率缺測 ${seed.scenario.missingMinutes} 分鐘。保留原始缺口。`
+      : `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率紀錄完整。`,
   }];
   const initial = storeVersion(salt, {
     id: 'v1',
     time: importedAt,
-    actor: device,
-    description: initialDescription,
+    actor: seed.scenario.source,
+    description: seed.description,
     sourceDigest,
   }, undefined, null);
   return {
     salt,
     sourceDigest,
-    sessions: [...sessions],
+    sessions: [...seed.sessions],
     extraIntake: [] as IntakeRecord[],
     extraAlerts: [] as SafetyAlert[],
     task: null as CareTask | null,
     help: null as HelpRequest | null,
     timeline,
-    agentLog: [...initialAgentLog],
+    agentLog: [...seed.agentLog],
     versions: [initial],
   };
 }
 
-// 每一步處理後，Agent 依規則自主完成的工作；未列出的步驟只留人員紀錄
-const agentFollowUps: Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> = {
-  adjust: {
-    title: '排程回訪提醒',
-    detail: `已設定下一場運動 ${nextSession.id} 完成後提醒居服員回訪；未結案前不會消失，也不重複提醒。`,
-    offsetSeconds: 1,
-  },
-  followup: {
-    title: '回訪時間到達，整理前後紀錄',
-    detail: `${scenario.id} 缺測 4 分鐘；${nextSession.id} 心率完整。已整理成交班摘要供居服員確認。`,
-    offsetSeconds: -60,
-  },
-};
-
-export function createDemo() {
-  let state = initialState();
+export function createDemo(seed: CaseSeed) {
+  const { person, scenario, followUp, plan, baselines, alerts, intake } = seed;
+  let state = initialState(seed);
+  // 每一步處理後，Agent 依規則自主完成的工作；未列出的步驟只留人員紀錄
+  const agentFollowUps: Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> = {
+    adjust: {
+      title: '排程回訪提醒',
+      detail: `已設定下一場運動 ${followUp.id} 完成後提醒居服員回訪；未結案前不會消失，也不重複提醒。`,
+      offsetSeconds: 1,
+    },
+    followup: {
+      title: '回訪時間到達，整理前後紀錄',
+      detail: `${scenario.id} 缺測 ${scenario.missingMinutes} 分鐘；${followUp.id} 心率完整。已整理成交班摘要供居服員確認。`,
+      offsetSeconds: -60,
+    },
+  };
 
   function snapshot(): DemoSnapshot {
     return {
-      person: { name: elder, age: 77, id: 'CP-001', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
+      person,
       scenarioSessionId: scenario.id,
-      followUpSessionId: nextSession.id,
+      followUpSessionId: followUp.id,
       sessions: state.sessions,
       plan,
       baselines,
@@ -545,23 +580,24 @@ export function createDemo() {
       throw new DemoError(409, '這場運動已有一筆配戴回報，可從居服工作台繼續處理。');
     }
     state.task = {
-      id: 'CARE-001',
+      id: person.id.replace('CP-', 'CARE-'),
       status: 'pending',
       report: note,
       owner: caregiver,
       due: '2026-11-19T18:00:00+08:00',
     };
-    record('2026-11-18T10:03:00+08:00', elder, '已收到本人回報', note);
+    record('2026-11-18T10:03:00+08:00', person.name, '已收到本人回報', note);
     record('2026-11-18T10:03:01+08:00', 'CareProof 規則引擎', '已建立配戴確認待辦',
       `已產生給${caregiver}的站內通知，等待接手。`);
     log('2026-11-18T10:03:00+08:00', 'elder', 'agent', '記錄本人回報',
-      `記錄奶奶回報「${note}」，標示為本人回報，與設備紀錄分開保存。`);
+      `記錄${person.name}回報「${note}」，標示為本人回報，與設備紀錄分開保存。`);
     log('2026-11-18T10:03:01+08:00', 'care', 'agent', '建立待辦並通知居服員',
       `依規則自動建立配戴確認待辦，指派${caregiver}，期限 11/19 18:00。`);
   }
 
   function advance(action: CareAction) {
-    const step = careSteps[action];
+    const step = { ...careSteps[action] };
+    if (action === 'followup') step.detail = `居服員核對下一場運動 ${followUp.id} 的紀錄，該場心率資料完整。`;
     if (state.task?.status !== step.from) {
       throw new DemoError(409, step.requirement);
     }
@@ -577,14 +613,14 @@ export function createDemo() {
     state.versions.unshift(version);
     record(step.time, caregiver, step.title, step.detail);
     log(step.time, 'care', 'human', step.title, step.detail);
-    const followUp = agentFollowUps[action];
-    if (followUp) log(shift(step.time, followUp.offsetSeconds), 'care', 'agent', followUp.title, followUp.detail);
+    const event = agentFollowUps[action];
+    if (event) log(shift(step.time, event.offsetSeconds), 'care', 'agent', event.title, event.detail);
   }
 
   function requestHelp() {
     if (state.help) return;
     state.help = { status: 'notified', recipient: caregiver };
-    record('2026-11-20T09:45:00+08:00', elder, '主動求助',
+    record('2026-11-20T09:45:00+08:00', person.name, '主動求助',
       `運動中發出求助。已產生給${caregiver}的站內通知，等待接手。`);
     log('2026-11-20T09:45:00+08:00', 'care', 'rule', '安全流程：本人求助',
       `直接通知${caregiver}，不等待 Agent 或存證處理。`);
@@ -612,7 +648,7 @@ export function createDemo() {
     const newIntake: IntakeRecord[] = [];
     const newAlerts: SafetyAlert[] = [];
     for (const entry of entries) {
-      const session = loggedSession(entry, sequence);
+      const session = loggedSession(entry, sequence, seed);
       sequence += 1;
       created.push(session);
       const receivedAt = `${entry.date}T${entry.time}:00+08:00`;
@@ -647,7 +683,7 @@ export function createDemo() {
 
   function apply(request: ActionRequest) {
     switch (request.action) {
-      case 'reset': state = initialState(); break;
+      case 'reset': state = initialState(seed); break;
       case 'report': report(request.note); break;
       case 'help': requestHelp(); break;
       case 'accept-help': acceptHelp(); break;

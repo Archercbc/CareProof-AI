@@ -47,11 +47,11 @@ async function verifyPassword(account: Account | undefined, password: string) {
   return timingSafeEqual(Buffer.from(fixtureHashes[fixtureId], 'hex'), received);
 }
 
-function makeLink(account: DirectoryAccount, now: number, days: ShareDays, notifications: boolean): Link {
+function makeLink(account: DirectoryAccount, now: number, days: ShareDays, notifications: boolean, linkedCaseId = caseId): Link {
   return {
     id: randomUUID(),
     account,
-    caseId,
+    caseId: linkedCaseId,
     scopes: [...account.scopes],
     grantedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + days * day).toISOString(),
@@ -65,11 +65,11 @@ export function requireOwner(account: Account) {
   if (account.id !== owner.id) throw new DemoError(403, '只有個案本人可以管理分享授權。');
 }
 
-export function createAccess(now: () => number) {
+export function createAccess(now: () => number, cases: { person: { id: string }; sharedWith: readonly string[] }[]) {
   const startedAt = now();
-  const links = directory
-    .filter(({ role }) => role !== 'medical')
-    .map((account) => makeLink(account, startedAt, 30, false));
+  const links = cases.flatMap(({ person, sharedWith }) => directory
+    .filter((account) => sharedWith.includes(account.id))
+    .map((account) => makeLink(account, startedAt, 30, false, person.id)));
   const invitations: StoredInvite[] = [];
   const sessions = new Map<string, LoginSession>();
 
@@ -88,9 +88,9 @@ export function createAccess(now: () => number) {
       && (account.role === 'family' || account.organization === institution));
   }
 
-  function activeLink(accountId: string) {
+  function activeLink(accountId: string, selectedId = caseId) {
     if (!getDirectoryAccount(accountId)) return null;
-    return links.find((link) => link.account.id === accountId && link.caseId === caseId
+    return links.find((link) => link.account.id === accountId && link.caseId === selectedId
       && linkStatus(link) === 'active') ?? null;
   }
 
@@ -131,11 +131,11 @@ export function createAccess(now: () => number) {
     if (token) sessions.delete(hash(token));
   }
 
-  function relationships(account: Account, issued?: { id: string; code: string }): RelationshipView {
-    const isOwner = account.id === owner.id;
+  function relationships(account: Account, selectedId = caseId, issued?: { id: string; code: string }): RelationshipView {
+    const isOwner = account.id === owner.id && selectedId === caseId;
     return {
       links: links
-        .filter((link) => isOwner || link.account.id === account.id)
+        .filter((link) => link.caseId === selectedId && (isOwner || link.account.id === account.id))
         .map((link) => ({ ...link, status: linkStatus(link) })),
       directory: isOwner ? directory : [],
       invitations: isOwner ? invitations.map(({ codeDigest: _, ...invite }) => ({
@@ -166,7 +166,7 @@ export function createAccess(now: () => number) {
       status: 'pending',
       codeDigest: hash(code),
     });
-    return relationships(account, { id, code });
+    return relationships(account, caseId, { id, code });
   }
 
   function accept(account: Account, code: string, notifications: boolean) {

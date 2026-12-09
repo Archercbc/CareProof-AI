@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import express, { type ErrorRequestHandler, type Request } from 'express';
-import type { Account, AuthSession, Review, ShareDays } from '../shared/access.js';
+import type { Account, AuthSession, CaseSummary, Review, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
-import { createAccess, requireOwner, sessionLifetime } from './access.js';
-import { createDemo, DemoError } from './demo.js';
+import { caseId, createAccess, requireOwner, sessionLifetime } from './access.js';
+import { createDemo, demoCaseSeeds, DemoError } from './demo.js';
 import { chatReply, project } from './workspace.js';
 
 const cookieName = 'careproof_session';
@@ -174,9 +174,11 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
   demoSwitch?: boolean;
 } = {}) {
   const app = express();
-  const demo = createDemo();
-  const access = createAccess(now);
-  const reviews: Review[] = [];
+  const seeds = demoCaseSeeds();
+  const access = createAccess(now, seeds);
+  const cases = new Map(seeds.map((seed) => [
+    seed.person.id, { person: seed.person, demo: createDemo(seed), reviews: [] as Review[] },
+  ]));
 
   function requireAccount(request: Request) {
     const account = access.findSession(sessionToken(request));
@@ -186,10 +188,12 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
 
   function requireCase(request: Request) {
     const account = requireAccount(request);
-    const owner = account.role === 'elder';
-    const link = owner ? null : access.activeLink(account.id);
-    if (!owner && !link) throw new DemoError(403, '目前沒有這位長輩的有效分享授權。');
-    return { account, owner, link };
+    const selectedId = request.query.caseId ?? caseId;
+    const record = typeof selectedId === 'string' && cases.get(selectedId);
+    const owner = account.role === 'elder' && selectedId === caseId;
+    const link = record && !owner ? access.activeLink(account.id, record.person.id) : null;
+    if (!record || (!owner && !link)) throw new DemoError(403, '目前沒有這位長輩的有效分享授權。');
+    return { account, owner, link, ...record };
   }
 
   function requireMedicalVersionAccess(request: Request) {
@@ -250,8 +254,33 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
     response.json({ account: null } satisfies AuthSession);
   });
 
+  app.get('/api/cases', (request, response) => {
+    const account = requireAccount(request);
+    if (account.role === 'elder' || account.role === 'family') {
+      throw new DemoError(403, '此個案名單僅提供照護專業人員查閱。');
+    }
+    const visible: CaseSummary[] = [];
+    for (const { person } of cases.values()) {
+      if (access.activeLink(account.id, person.id)) {
+        visible.push({ id: person.id, name: person.name, age: person.age });
+      }
+    }
+    response.json({ cases: visible.sort((a, b) => a.id.localeCompare(b.id)) });
+  });
+
+  // 本人與家屬帳號只管理王奶奶的分享。其他個案的示範關係只能由獲授權人員查閱。
+  app.use('/api/relationships', (request, _response, next) => {
+    if (request.query.caseId !== undefined) {
+      const { person } = requireCase(request);
+      if (request.method !== 'GET' && person.id !== caseId) {
+        throw new DemoError(403, '此帳號不能變更這位長輩的分享設定。');
+      }
+    }
+    next();
+  });
   app.get('/api/relationships', (request, response) => {
-    response.json(access.relationships(requireAccount(request)));
+    const selectedId = typeof request.query.caseId === 'string' ? request.query.caseId : caseId;
+    response.json(access.relationships(requireAccount(request), selectedId));
   });
   app.post('/api/relationships/invite', (request, response) => {
     const account = requireAccount(request);
@@ -285,11 +314,11 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
   });
 
   app.get('/api/demo', (request, response) => {
-    const { owner, link } = requireCase(request);
+    const { owner, link, demo, reviews } = requireCase(request);
     response.json(project(demo.snapshot(), owner, link, reviews));
   });
   app.post('/api/sessions', (request, response) => {
-    const { account, owner, link } = requireCase(request);
+    const { account, owner, link, demo, reviews } = requireCase(request);
     if (account.role !== 'care' || !link?.scopes.includes('care-workflow')) {
       throw new DemoError(403, '目前帳號沒有照護工作權限。');
     }
@@ -297,14 +326,14 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
     response.json(project(demo.recordSessions(entries), owner, link, reviews));
   });
   app.post('/api/actions', (request, response) => {
-    const { account, owner, link } = requireCase(request);
+    const { account, owner, link, demo, reviews, person } = requireCase(request);
     const action = readAction(request.body, account);
     if (account.role === 'care' && !link?.scopes.includes('care-workflow')) {
       throw new DemoError(403, '目前帳號沒有照護工作權限。');
     }
     const before = demo.snapshot();
     if (((action.action === 'report' && !before.task) || (action.action === 'help' && !before.help))
-      && !access.activeLink('care')) {
+      && !access.activeLink('care', person.id)) {
       throw new DemoError(409, '目前沒有可接收站內通知的居服員，請先完成照護連結。');
     }
     const updated = demo.apply(action);
@@ -312,11 +341,11 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
     response.json(project(updated, owner, link, reviews));
   });
   app.post('/api/verify', (request, response) => {
-    const { account } = requireMedicalVersionAccess(request);
+    const { account, demo } = requireMedicalVersionAccess(request);
     response.json(demo.verify(readVerification(request.body, account)));
   });
   app.post('/api/reviews', (request, response) => {
-    const { account, owner, link } = requireMedicalVersionAccess(request);
+    const { account, owner, link, demo, reviews } = requireMedicalVersionAccess(request);
     const body = readObject(request.body);
     const versionId = readText(body.versionId, 30, '請選擇查閱的紀錄版本。');
     const note = readText(body.note, 500, '請輸入 1 至 500 字的查閱紀錄。');
@@ -336,7 +365,7 @@ export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CA
     response.json(project(snapshot, owner, link, reviews));
   });
   app.post('/api/chat', (request, response) => {
-    const { account, owner, link } = requireCase(request);
+    const { account, owner, link, demo, reviews } = requireCase(request);
     if (account.role !== 'elder' && account.role !== 'family') {
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }

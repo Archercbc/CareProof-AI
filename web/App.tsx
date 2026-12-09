@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AuthSession, AuthorizedSnapshot, RelationshipView } from '../shared/access.js';
 import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { Assistant } from './Assistant';
-import { RequestError, post, problemText, request } from './client';
+import { casePath, RequestError, post, problemText, request } from './client';
+import { CaseDirectory } from './CaseDirectory';
 import { CareTeam } from './CareTeam';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
@@ -22,6 +23,7 @@ export function App() {
   const [error, setError] = useState('');
   const [demoSwitch, setDemoSwitch] = useState(false);
   const [curtain, setCurtain] = useState<{ role: Role; leaving: boolean } | null>(null);
+  const clearAccount = useCallback(() => setAccount(null), []);
 
   const loadAccount = useCallback(async () => {
     setError('');
@@ -70,7 +72,7 @@ export function App() {
     <>
       {account === null
         ? <SignIn onSignIn={setAccount} />
-        : <AccountWorkspace key={account.id} account={account} demoSwitch={demoSwitch} onSwitch={(role) => void switchRole(role)} onSignOut={() => setAccount(null)} />}
+        : <AccountWorkspace key={account.id} account={account} demoSwitch={demoSwitch} onSwitch={(role) => void switchRole(role)} onSignOut={clearAccount} />}
       {curtain && <Curtain role={curtain.role} leaving={curtain.leaving} />}
       {error && account !== undefined && <div className="toast" role="alert">{error}<button type="button" className="icon-button" aria-label="關閉" onClick={() => setError('')}><Icon name="close" size={16} /></button></div>}
     </>
@@ -93,11 +95,24 @@ function Curtain({ role, leaving }: { role: Role; leaving: boolean }) {
   );
 }
 
-function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
+export type WorkspaceProps = {
   account: Account;
   demoSwitch: boolean;
   onSwitch: (role: Role) => void;
   onSignOut: () => void;
+};
+
+function AccountWorkspace(props: WorkspaceProps) {
+  const [caseId, setCaseId] = useState<string>();
+  const professional = props.account.role === 'care' || props.account.role === 'coach' || props.account.role === 'medical';
+  const showCases = useCallback(() => setCaseId(undefined), []);
+  if (professional && !caseId) return <CaseDirectory {...props} onOpen={setCaseId} />;
+  return <CaseWorkspace key={caseId} {...props} caseId={caseId} onCases={professional ? showCases : undefined} />;
+}
+
+function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, caseId, onCases }: WorkspaceProps & {
+  caseId?: string;
+  onCases?: () => void;
 }) {
   const { role } = account;
   const friendly = role === 'elder' || role === 'family';
@@ -119,23 +134,27 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
       return true;
     }
     if (problem.status === 403) {
+      if (onCases) {
+        onCases();
+        return true;
+      }
       setSnapshot(undefined);
       setChatOpen(false);
       setCaseState('unlinked');
       return true;
     }
     return false;
-  }, [onSignOut]);
+  }, [onSignOut, onCases]);
 
   const loadWorkspace = useCallback(async () => {
     if (mutationInProgress.current) return;
     const turn = ++sequence.current;
     const [data, relationships] = await Promise.allSettled([
-      request<AuthorizedSnapshot>('/api/demo'),
-      request<RelationshipView>('/api/relationships'),
+      request<AuthorizedSnapshot>(casePath('/api/demo', caseId)),
+      request<RelationshipView>(casePath('/api/relationships', caseId)),
     ]);
     if (turn !== sequence.current) return;
-    if (relationships.status === 'fulfilled') setTeam(relationships.value);
+    setTeam(relationships.status === 'fulfilled' ? relationships.value : undefined);
     if (data.status === 'fulfilled') {
       setSnapshot(data.value);
       setCaseState('ready');
@@ -144,7 +163,11 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
       setCaseState('failed');
       setError(problemText(data.reason));
     }
-  }, [handleAccessError]);
+  }, [handleAccessError, caseId]);
+
+  useEffect(() => {
+    if (caseId) workspace.current?.focus();
+  }, [caseId]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -183,22 +206,22 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
   }
 
   async function runAction(input: ActionRequest) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/actions', input));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/actions', caseId), input));
     if (result) setSnapshot(result);
   }
 
   async function logSessions(entries: SessionDraft[]) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/sessions', { entries }));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/sessions', caseId), { entries }));
     if (result) setSnapshot(result);
     return Boolean(result);
   }
 
   function verify(versionId: string, mode: VerifyMode) {
-    return perform(() => post<VerifyResult>('/api/verify', { role, versionId, mode }));
+    return perform(() => post<VerifyResult>(casePath('/api/verify', caseId), { role, versionId, mode }));
   }
 
   async function review(versionId: string, note: string) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/reviews', { versionId, note }));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/reviews', caseId), { versionId, note }));
     if (result) setSnapshot(result);
     return Boolean(result);
   }
@@ -252,6 +275,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
         account={account}
         page={page}
         onSelect={move}
+        onCases={onCases}
         caseLabel={snapshot ? { name: snapshot.person.name, detail: `${snapshot.person.age} 歲・${snapshot.person.id}` } : undefined}
         badges={badges}
         demoSwitch={demoSwitch}
@@ -274,7 +298,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut }: {
               )}
             </header>
           )}
-          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(rolePages[role][0].id)} />}
+          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} caseId={caseId} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(rolePages[role][0].id)} />}
           {page === 'team' && !team && <section className="card empty-state"><p role="status">尚未載入照護關係。</p><button className="button button--outline" type="button" onClick={() => void loadWorkspace()}>重新載入</button></section>}
           {page !== 'team' && caseState === 'unlinked' && (
             <section className="card access-welcome">

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test, { type TestContext } from 'node:test';
-import type { Account, AuthSession, AuthorizedSnapshot, ChatResult, RelationshipView, ShareDays } from '../shared/access.js';
+import type { Account, AuthSession, AuthorizedSnapshot, CaseSummary, ChatResult, RelationshipView, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Role, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { createApp } from './app.js';
 
@@ -67,6 +67,11 @@ async function fixture(t: TestContext, now?: () => number) {
 }
 
 type Client = Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>['login']>>;
+
+async function caseIds(client: Client) {
+  const { cases } = await client.request<{ cases: CaseSummary[] }>('/cases');
+  return cases.map((item) => item.id);
+}
 
 async function invite(elder: Client, accountId: string, days: ShareDays = 7) {
   const relationships = await elder.request<RelationshipView>('/relationships/invite', { accountId, days });
@@ -135,12 +140,14 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   await elder.request<ApiError>('/relationships/invite', { accountId: 'other-provider', days: 30 }, 404);
 
   const invitation = await invite(elder, medical.account.id);
+  assert.deepEqual(await caseIds(medical), ['CP-003', 'CP-004']);
   assert.equal(invitation.account.id, medical.account.id);
   assert.equal(invitation.days, 7);
   assert.equal(invitation.caseId, 'CP-001');
   await family.request<ApiError>('/relationships/accept', { code: invitation.code }, 403);
 
   const accepted = await medical.request<RelationshipView>('/relationships/accept', { code: invitation.code });
+  assert.deepEqual(await caseIds(medical), ['CP-001', 'CP-003', 'CP-004']);
   assert.equal(accepted.directory.length, 0);
   const link = accepted.links.find((item) => item.account.id === medical.account.id);
   assert.equal(link?.status, 'active');
@@ -149,6 +156,7 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   await medical.request<ApiError>('/relationships/accept', { code: invitation.code }, 409);
 
   const revoke = await elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id });
+  assert.deepEqual(await caseIds(medical), ['CP-003', 'CP-004']);
   assert.equal(revoke.links.find((item) => item.id === link.id)?.status, 'revoked');
   await medical.request<ApiError>('/demo', undefined, 403);
 });
@@ -169,6 +177,60 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   assert.deepEqual(await medical.request<AuthSession>('/auth/session'), { account: null });
   const renewed = await api.login('medical');
   await renewed.request<ApiError>('/demo', undefined, 403);
+  assert.deepEqual(await caseIds(renewed), ['CP-003', 'CP-004']);
+  time += 30 * day;
+  assert.deepEqual(await caseIds(await api.login('medical')), []);
+});
+
+test('專業帳號只收到可開啟的長輩卡片，未授權者不得查閱名單或個案', async (t) => {
+  const api = await fixture(t);
+  await api.json<ApiError>('/cases', undefined, 401);
+  for (const role of ['elder', 'family'] as const) {
+    const client = await api.login(role);
+    await client.request<ApiError>('/cases', undefined, 403);
+    await client.request<ApiError>('/demo?caseId=CP-002', undefined, 403);
+  }
+
+  const expected = {
+    care: ['CP-001', 'CP-002', 'CP-003'],
+    coach: ['CP-001', 'CP-002', 'CP-004'],
+    medical: ['CP-003', 'CP-004'],
+  };
+  for (const role of ['care', 'coach', 'medical'] as const) {
+    const client = await api.login(role);
+    const { cases } = await client.request<{ cases: CaseSummary[] }>('/cases');
+    assert.deepEqual(cases.map(({ id }) => id), expected[role]);
+    for (const card of cases) {
+      const { person } = await client.request<AuthorizedSnapshot>('/demo?caseId=' + card.id);
+      assert.deepEqual(card, { id: person.id, name: person.name, age: person.age });
+    }
+    for (const id of ['CP-001', 'CP-002', 'CP-003', 'CP-004'].filter((id) => !expected[role].includes(id))) {
+      await client.request<ApiError>('/demo?caseId=' + id, undefined, 403);
+      await client.request<ApiError>('/relationships?caseId=' + id, undefined, 403);
+    }
+  }
+});
+
+test('個案的照護關係、醫療查驗與具名查閱紀錄各自獨立', async (t) => {
+  const api = await fixture(t);
+  const medical = await api.login('medical');
+  const elder = await api.login('elder');
+  const team = await medical.request<RelationshipView>('/relationships?caseId=CP-003');
+  assert.deepEqual(team.links.map(({ caseId, account }) => [caseId, account.id]), [['CP-003', 'medical']]);
+  await elder.request<ApiError>('/relationships/revoke', { linkId: team.links[0].id }, 404);
+  const family = await api.login('family');
+  await family.request<ApiError>('/relationships/notifications?caseId=CP-003', { enabled: true }, 403);
+  assert.equal((await family.relationships()).links[0].notifications, false);
+  const review = { versionId: 'v1', note: '已查閱林阿姨的運動紀錄。' };
+  await medical.request<ApiError>('/reviews?caseId=CP-001', review, 403);
+  const verified = await medical.request<VerifyResult>('/verify?caseId=CP-003', { versionId: 'v1', mode: 'original' });
+  assert.ok(verified.sourceValid && verified.versionValid);
+  await medical.request<AuthorizedSnapshot>('/reviews?caseId=CP-003', review);
+  const saved = await medical.request<AuthorizedSnapshot>('/demo?caseId=CP-003');
+  const other = await medical.request<AuthorizedSnapshot>('/demo?caseId=CP-004');
+  assert.equal(saved.reviews?.[0]?.note, review.note);
+  assert.deepEqual(other.reviews, []);
+  assert.notEqual(saved.versions[0].sourceDigest, other.versions[0].sourceDigest);
 });
 
 test('保留運動時間與心率缺口，教練可查逐分鐘資料', async (t) => {

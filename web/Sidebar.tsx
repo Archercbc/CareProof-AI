@@ -17,10 +17,11 @@ function NavItem({ page, current, badge, onSelect }: { page: PageEntry; current:
   );
 }
 
-export function Sidebar({ account, page, onSelect, caseLabel, badges, demoSwitch, onSwitch, onSignOut, busy }: {
+export function Sidebar({ account, page, onSelect, onCases, caseLabel, badges, demoSwitch, onSwitch, onSignOut, busy }: {
   account: Account;
-  page: PageId;
-  onSelect: (id: PageId) => void;
+  page: PageId | 'cases';
+  onSelect?: (id: PageId) => void;
+  onCases?: () => void;
   caseLabel?: { name: string; detail: string };
   badges: Partial<Record<PageId, number>>;
   demoSwitch: boolean;
@@ -43,17 +44,20 @@ export function Sidebar({ account, page, onSelect, caseLabel, badges, demoSwitch
       <nav className="side-nav" aria-label="主要導覽">
         <p className="side-nav__group">{identity.label}的工作</p>
         <ul>
-          {rolePages[account.role].map((entry) => (
+          {onCases && <li><button type="button" className="side-nav__item" aria-current={page === 'cases' ? 'page' : undefined} onClick={onCases}>
+            <Icon name="family" size={19} /><span>服務個案</span>
+          </button></li>}
+          {onSelect && rolePages[account.role].map((entry) => (
             <NavItem key={entry.id} page={entry} current={page === entry.id} badge={badges[entry.id]} onSelect={onSelect} />
           ))}
-          <NavItem page={teamPage} current={page === 'team'} onSelect={onSelect} />
+          {onSelect && <NavItem page={teamPage} current={page === 'team'} onSelect={onSelect} />}
         </ul>
-        <p className="side-nav__group">CareProof 特色</p>
+        {onSelect && <><p className="side-nav__group">CareProof 特色</p>
         <ul>
           {showcasePages.map((entry) => (
             <NavItem key={entry.id} page={entry} current={page === entry.id} onSelect={onSelect} />
           ))}
-        </ul>
+        </ul></>}
       </nav>
 
       {demoSwitch && (

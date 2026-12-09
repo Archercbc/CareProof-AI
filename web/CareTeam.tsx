@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { scopeLabels, type Account, type DirectoryAccount, type Link, type RelationshipView, type ShareDays } from '../shared/access.js';
-import { post, problemText } from './client';
+import { casePath, post, problemText } from './client';
 import { Icon } from './icon';
 import { Badge, roles } from './ui';
 
@@ -35,10 +35,37 @@ function PersonCard({ link, editable, subjectName, onRevoke }: {
   );
 }
 
-export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
+export function AcceptCareInvite({ onAccept, family = false, busy }: {
+  onAccept: (code: string, notifications: boolean) => Promise<boolean>;
+  family?: boolean;
+  busy: boolean;
+}) {
+  const [inviteCode, setInviteCode] = useState('');
+  const [notifications, setNotifications] = useState(false);
+
+  async function accept(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const code = inviteCode.trim().toUpperCase();
+    if (code && !busy && await onAccept(code, notifications)) {
+      setInviteCode('');
+      setNotifications(false);
+    }
+  }
+
+  return (
+    <form onSubmit={accept}>
+      <label className="field">邀請碼<input value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} placeholder="輸入邀請碼" autoComplete="off" maxLength={30} required /></label>
+      {family && <label className="checkbox-field"><input type="checkbox" checked={notifications} onChange={(event) => setNotifications(event.target.checked)} />願意接收此個案的站內協助通知</label>}
+      <button className="button button--primary" disabled={busy || !inviteCode.trim()}>接受邀請<Icon name="arrow" size={18} /></button>
+    </form>
+  );
+}
+
+export function CareTeam({ account, view, subjectName, caseId, onUpdate, onBack }: {
   account: Account;
   view: RelationshipView;
   subjectName?: string;
+  caseId?: string;
   onUpdate: (view: RelationshipView) => void;
   onBack: () => void;
 }) {
@@ -50,8 +77,6 @@ export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
   const pending = view.invitations.filter((invite) => invite.status === 'pending');
   const [selection, setSelection] = useState('');
   const [days, setDays] = useState<ShareDays>(30);
-  const [inviteCode, setInviteCode] = useState('');
-  const [notifications, setNotifications] = useState(false);
   const [issued, setIssued] = useState<{ code: string; recipient: DirectoryAccount }>();
   const [revokeTarget, setRevokeTarget] = useState<Link>();
   const [busy, setBusy] = useState(false);
@@ -67,7 +92,7 @@ export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
     setNotice('');
     setBusy(true);
     try {
-      const updated = await post<RelationshipView>('/api/relationships/' + action, body);
+      const updated = await post<RelationshipView>(casePath('/api/relationships/' + action, caseId), body);
       onUpdate(updated);
       return updated;
     } catch (problem) {
@@ -85,14 +110,10 @@ export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
     if (code) setIssued({ code, recipient });
   }
 
-  async function accept(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!inviteCode.trim() || busy) return;
-    const updated = await run('accept', { code: inviteCode.trim().toUpperCase(), notifications });
-    if (updated) {
-      setInviteCode('');
-      setNotice('已加入照護團隊。');
-    }
+  async function accept(code: string, notifications: boolean) {
+    const updated = await run('accept', { code, notifications });
+    if (updated) setNotice('已加入照護團隊。');
+    return Boolean(updated);
   }
 
   async function revoke() {
@@ -117,7 +138,7 @@ export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
   return (
     <div className="dashboard-stack">
       <header className="suite-heading team-heading">
-        <div><p className="eyebrow"><Icon name="family" size={18} />照護關係與資料分享</p><h1>照護團隊</h1><p>{owner ? '看誰正在陪伴您，也能設定他們可以看哪些紀錄。' : '查看您在個案中的授權與可查閱範圍。'}</p></div>
+        <div><p className="eyebrow"><Icon name="family" size={18} />{caseId && subjectName ? `服務個案・${subjectName}` : '照護關係與資料分享'}</p><h1>照護團隊</h1><p>{owner ? '看誰正在陪伴您，也能設定他們可以看哪些紀錄。' : '查看您在個案中的授權與可查閱範圍。'}</p></div>
         <button type="button" className="button button--outline" onClick={onBack}>回照護總覽</button>
       </header>
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -172,18 +193,14 @@ export function CareTeam({ account, view, subjectName, onUpdate, onBack }: {
             <p>在照護總覽查閱授權中的紀錄。分享期限與範圍可在這裡核對。</p>
             <button className="button button--primary" type="button" onClick={onBack}>前往照護總覽<Icon name="arrow" size={18} /></button>
           </section>
-        ) : (
+        ) : account.role === 'family' ? (
           <section className="card team-invite">
             <span className="section-mark"><Icon name="link" size={22} /></span>
             <h2>接受照護邀請</h2>
             <p>輸入由長輩提供的邀請碼，連結您的照護帳號。</p>
-            <form onSubmit={accept}>
-              <label className="field">邀請碼<input value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} placeholder="輸入邀請碼" autoComplete="off" maxLength={30} required /></label>
-              {account.role === 'family' && <label className="checkbox-field"><input type="checkbox" checked={notifications} onChange={(event) => setNotifications(event.target.checked)} />願意接收此個案的站內協助通知</label>}
-              <button className="button button--primary" disabled={busy || !inviteCode.trim()}>接受邀請<Icon name="arrow" size={18} /></button>
-            </form>
+            <AcceptCareInvite onAccept={accept} family busy={busy} />
           </section>
-        )}
+        ) : null}
       </div>
       <dialog className="confirm-dialog" ref={confirm} onClose={() => setRevokeTarget(undefined)} aria-labelledby="revoke-title">
         {revokeTarget && <><h2 id="revoke-title">撤回 {revokeTarget.account.name} 的授權？</h2><p>撤回後，對方將無法繼續查閱這位個案的紀錄。</p>
