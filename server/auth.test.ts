@@ -273,8 +273,14 @@ test('Supabase 回 500 或 429 時丟的錯帶字串型的 code，讓 app 的 50
 test('向 Supabase 確認逾時：丟錯，不回 null 也不放行', { timeout: 2000 }, async () => {
   const { jwks, privateKey } = await keyring();
   // 一直等到 signal 中止才 reject：沒有帶 signal 就永遠不會結束
+  // AbortSignal.timeout 的計時器是 unref 的，Node 22 上假 fetch 若沒有東西撐住事件迴圈，會在計時器觸發前就判定迴圈空了；
+  // 真的 fetch 有 socket 撐著，所以這裡用 setInterval 代替，abort 時再清掉
   const hanging: typeof fetch = (_input, init) => new Promise<Response>((_resolve, reject) => {
-    init?.signal?.addEventListener('abort', () => reject(init?.signal?.reason));
+    const keepAlive = setInterval(() => {}, 1000);
+    init?.signal?.addEventListener('abort', () => {
+      clearInterval(keepAlive);
+      reject(init?.signal?.reason);
+    });
   });
   const auth = createSupabaseAuthenticator({ url, publishableKey, jwks, fetch: hanging, confirmTimeoutMs: 20 });
   await assert.rejects(auth.verify(await sign(privateKey)));
