@@ -1,7 +1,8 @@
 # 在 runner 上啟動本機 Supabase（真的 PostgreSQL 與 Auth），自動灌種子，
 # 驗五個身份、跑真資料庫測試與瀏覽器端對端測試。不需要任何 repo secret。
-# 四個 job 各自獨立顯示在 PR 上：typecheck 做型別檢查、test 用 PGlite 跑測試、
-# build 驗證能建置、postgres-e2e 用真資料庫與瀏覽器跑端對端測試。
+# 六個 job 各自獨立顯示在 PR 上：typecheck 做型別檢查、lint 做靜態檢查、
+# test 用 PGlite 跑測試、build 驗證能建置、database-test 用真資料庫跑測試、
+# e2e-test 用真資料庫與瀏覽器跑端對端測試。
 name: ci
 
 on:
@@ -33,6 +34,23 @@ jobs:
       - run: npm ci
 
       - run: npm run typecheck
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run lint
 
   test:
     runs-on: ubuntu-latest
@@ -72,9 +90,9 @@ jobs:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_PUBLISHABLE_KEY: ci-build-placeholder
 
-  postgres-e2e:
+  database-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       NEXT_TELEMETRY_DISABLED: "1"
       CI: "true"
@@ -110,6 +128,32 @@ jobs:
           TEST_SUPABASE_SECRET_KEY="$SUPABASE_SECRET_KEY" \
           TEST_SUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
           npm test
+
+      - name: 停止 Supabase
+        if: always()
+        run: npx supabase stop --no-backup
+
+  e2e-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: 啟動本機 Supabase（PostgreSQL 與 Auth）
+        run: npx supabase start -x studio,imgproxy,edge-runtime,logflare,vector,realtime,storage-api
+
+      - name: 產生 .env.local
+        run: npm run db:env
 
       - name: 安裝瀏覽器
         run: npx playwright install --with-deps chromium

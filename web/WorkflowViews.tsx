@@ -303,7 +303,7 @@ function parseSessionCsv(text: string): SessionDraft[] {
       };
     } catch (problem) {
       const detail = problem instanceof Error ? problem.message : '格式不正確。';
-      throw new Error(`第 ${index + 1} 列：${detail}`);
+      throw new Error(`第 ${index + 1} 列：${detail}`, { cause: problem });
     }
   });
 }
