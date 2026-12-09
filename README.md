@@ -45,6 +45,7 @@ npm run dev
 | `npm run build` | 型別檢查後，建置前端與後端。 |
 | `npm start` | 啟動建置後的服務（4173）。 |
 | `npm run typecheck` | 檢查 web、server、backend、e2e 的型別。 |
+| `npm run lint` | 用 ESLint 檢查全部的 TypeScript 程式。 |
 | `npm test` | 後端測試，預設用記憶體裡的 PGlite，不需要 Supabase。設了 `TEST_DATABASE_URL`、`TEST_SUPABASE_URL`、`TEST_SUPABASE_SECRET_KEY`、`TEST_SUPABASE_PUBLISHABLE_KEY` 時，另外對真的 PostgreSQL 與 Supabase Auth 跑，否則那些案例略過。 |
 | `npm run test:e2e` | 先 `db:reset`（會清掉本機示範資料再重灌），再建置、在專用埠 4273 啟動，用 Chromium 跑 Playwright。第一次要先執行 `npx playwright install chromium`。 |
 | `npm run setup` | 啟動本機 Supabase、產生 `.env.local`、重設資料庫、驗證登入。 |
@@ -111,6 +112,7 @@ npm run dev
 ```sh
 npm test
 npm run typecheck
+npm run lint
 npm run build
 ```
 
@@ -126,8 +128,16 @@ npm run build
 
 `main` 不接受直接推送。請從功能分支送 pull request，合併後才進入 `main`。
 
-pull request 與推送到 `main` 時，GitHub Actions 的 `jocow` workflow 會檢查 commit 訊息（第一行上限 72 字、不得有 AI 署名）與閘門（型別檢查加測試）。
+所有程式碼合併前都要過下面七個檢查。pull request 與推送到 `main` 時，GitHub Actions 會各自獨立跑一次，每個檢查在 PR 上各佔一列，名稱就是下表的英文 job id。
 
-同樣的時機也會跑 `ci` workflow：在 runner 上用精簡的服務啟動本機 Supabase、產生 `.env.local`、重設資料庫並灌入種子、驗證五個身份都能登入，接著對真的 PostgreSQL 與 Supabase Auth 跑 `npm test`，再安裝 Chromium 跑 `npm run test:e2e`。失敗時會保留 Playwright 的紀錄。
+| 檢查 | 做什麼 | 本機對應指令 |
+| --- | --- | --- |
+| `check` | `jocow` workflow：檢查 commit 作者與訊息（第一行上限 72 字、不得有 AI 署名）與閘門。 | 無，由 pre-push hook 執行 |
+| `typecheck` | 檢查 web、server、backend、e2e 的型別。 | `npm run typecheck` |
+| `lint` | 用 ESLint 做靜態檢查。 | `npm run lint` |
+| `test` | 用記憶體裡的 PGlite 跑後端測試。 | `npm test` |
+| `build` | 驗證前端與後端都能建置。 | `npm run build` |
+| `database-test` | 在 runner 上啟動本機 Supabase，灌入種子並驗證五個身份都能登入，再對真的 PostgreSQL 與 Supabase Auth 跑測試。 | `npm run setup` 之後，設好 `TEST_*` 環境變數再跑 `npm test` |
+| `e2e-test` | 在 runner 上啟動本機 Supabase，安裝 Chromium，用真的瀏覽器跑端對端測試，失敗時保留 Playwright 的紀錄。 | `npm run test:e2e` |
 
-兩個 workflow 都不需要 repo secret。
+`check` 屬於 `jocow` workflow，其餘六個屬於 `ci` workflow。兩個 workflow 都不需要 repo secret。

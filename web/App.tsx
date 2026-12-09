@@ -205,6 +205,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
     window.addEventListener('focus', refreshOnReturn);
     document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸載時要對「當下」的 sequence 加一，讓還在飛的載入結果被丟棄；先存變數就拿不到最新值
       ++sequence.current;
       window.clearInterval(interval);
       window.removeEventListener('focus', refreshOnReturn);
