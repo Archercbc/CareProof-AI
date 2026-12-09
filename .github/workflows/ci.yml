@@ -76,7 +76,6 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ci-build-placeholder
 
   postgres-e2e:
-    name: 真資料庫與端對端測試
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
