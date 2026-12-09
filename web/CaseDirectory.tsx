@@ -7,7 +7,7 @@ import { Icon } from './icon';
 import { Sidebar } from './Sidebar';
 import { SkeletonPage } from './ui';
 
-export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onOpen }: WorkspaceProps & {
+export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, onOpen }: WorkspaceProps & {
   onOpen: (id: string) => void;
 }) {
   const [cases, setCases] = useState<CaseSummary[]>();
@@ -27,11 +27,11 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onOpen
       setLoadError('');
     } catch (problem) {
       if (current !== sequence.current) return;
-      if (problem instanceof RequestError && problem.status === 401) return onSignOut();
+      if (problem instanceof RequestError && problem.status === 401) return onUnauthorized();
       setCases(undefined);
       setLoadError(problemText(problem));
     }
-  }, [onSignOut]);
+  }, [onUnauthorized]);
 
   useEffect(() => {
     main.current?.focus();
@@ -58,7 +58,7 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onOpen
       setNotice('已接受照護邀請。');
       return true;
     } catch (problem) {
-      if (problem instanceof RequestError && problem.status === 401) onSignOut();
+      if (problem instanceof RequestError && problem.status === 401) onUnauthorized();
       else setActionError(problemText(problem));
       return false;
     } finally {
@@ -69,8 +69,7 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onOpen
   async function signOut() {
     setBusy(true);
     try {
-      await post('/api/auth/logout', {});
-      onSignOut();
+      await onSignOut();
     } catch (problem) {
       setActionError(problemText(problem));
     } finally {

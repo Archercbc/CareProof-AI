@@ -1,0 +1,253 @@
+import type { AgentEntry, CareTask, HelpRequest, IntakeRecord, SafetyAlert, Session, TimelineEntry, Version } from '../../shared/demo.js';
+import { ensureCase } from './cases.js';
+import type { Db } from './db.js';
+
+export type VersionEnvelope = Omit<Version, 'versionDigest'> & {
+  previousDigest: string | null;
+  care: CareTask | null;
+};
+export type StoredVersion = { view: Version; envelope: VersionEnvelope };
+
+export type DemoState = {
+  salt: string;
+  sourceDigest: string;
+  sessions: Session[]; // 新到舊
+  extraIntake: IntakeRecord[]; // 舊到新
+  extraAlerts: SafetyAlert[]; // 舊到新
+  task: CareTask | null;
+  help: HelpRequest | null;
+  timeline: TimelineEntry[]; // 寫入順序（舊到新），顯示倒序在 demo.ts 排
+  agentLog: AgentEntry[]; // 寫入順序
+  versions: StoredVersion[]; // 新到舊
+};
+
+/** 載入當下的長度與 task、help 的副本，saveDemo 靠它算出「新增了哪些列」。 */
+export type Base = {
+  sessions: number; extraIntake: number; extraAlerts: number;
+  timeline: number; agentLog: number; versions: number;
+  task: CareTask | null; help: HelpRequest | null;
+};
+export type Loaded = { state: DemoState; base: Base };
+
+const emptyBase: Base = {
+  sessions: 0, extraIntake: 0, extraAlerts: 0, timeline: 0, agentLog: 0, versions: 0, task: null, help: null,
+};
+
+type Row = Record<string, unknown>;
+
+// 舊到新的集合：第 i 筆（從 0 起算）的 seq 是 i + 1
+async function insertOldestFirst<T>(
+  tx: Db, items: readonly T[], from: number, sql: string, params: (item: T) => unknown[],
+) {
+  for (let index = from; index < items.length; index += 1) {
+    await tx.query(sql, [...params(items[index]), index + 1]);
+  }
+}
+
+// 新到舊的集合：陣列長度 N 時，第 i 筆的 seq 是 N - i；只寫前 (N - base) 筆
+async function insertNewestFirst<T>(
+  tx: Db, items: readonly T[], base: number, sql: string, params: (item: T) => unknown[],
+) {
+  for (let index = 0; index < items.length - base; index += 1) {
+    await tx.query(sql, [...params(items[index]), items.length - index]);
+  }
+}
+
+async function writeRows(tx: Db, caseId: string, state: DemoState, base: Base) {
+  await insertNewestFirst(tx, state.sessions, base.sessions,
+    `insert into exercise_sessions (case_id, id, session_date, session_time, equipment, body, seq)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    (session) => [caseId, session.id, session.date, session.time, session.equipment, JSON.stringify(session)]);
+  await insertOldestFirst(tx, state.extraIntake, base.extraIntake,
+    `insert into extra_intake (case_id, id, received_at, device, session_id, data_check, handling, display, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    (item) => [caseId, item.id, item.receivedAt, item.device, item.sessionId, item.check, item.handling, item.display]);
+  await insertOldestFirst(tx, state.extraAlerts, base.extraAlerts,
+    `insert into extra_alerts (case_id, id, session_id, occurred_at, level, title, detail, rule, notified, resolution, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    (item) => [caseId, item.id, item.sessionId, item.time, item.level, item.title, item.detail, item.rule, item.notified, item.resolution]);
+  await insertOldestFirst(tx, state.timeline, base.timeline,
+    `insert into timeline_events (case_id, id, occurred_at, actor, title, detail, seq)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    (item) => [caseId, item.id, item.time, item.actor, item.title, item.detail]);
+  await insertOldestFirst(tx, state.agentLog, base.agentLog,
+    `insert into agent_log_entries (case_id, id, occurred_at, agent, kind, title, detail, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    (item) => [caseId, item.id, item.time, item.agent, item.kind, item.title, item.detail]);
+  await insertNewestFirst(tx, state.versions, base.versions,
+    `insert into record_versions (case_id, id, previous_id, occurred_at, actor, description, source_digest,
+       version_digest, previous_digest, care_id, care_status, care_report, care_owner, care_due, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    ({ view, envelope }) => [
+      caseId, view.id, view.previousId, view.time, view.actor, view.description, view.sourceDigest,
+      view.versionDigest, envelope.previousDigest,
+      envelope.care?.id ?? null, envelope.care?.status ?? null, envelope.care?.report ?? null,
+      envelope.care?.owner ?? null, envelope.care?.due ?? null,
+    ]);
+  if (JSON.stringify(state.task) !== JSON.stringify(base.task)) {
+    if (!state.task) throw new Error('待辦不能被刪除；重設要用 resetDemo');
+    await tx.query(
+      `insert into care_tasks (case_id, id, status, report, owner, due) values ($1, $2, $3, $4, $5, $6)
+       on conflict (case_id) do update set id = excluded.id, status = excluded.status, report = excluded.report,
+         owner = excluded.owner, due = excluded.due`,
+      [caseId, state.task.id, state.task.status, state.task.report, state.task.owner, state.task.due],
+    );
+  }
+  if (JSON.stringify(state.help) !== JSON.stringify(base.help)) {
+    if (!state.help) throw new Error('求助不能被刪除；重設要用 resetDemo');
+    await tx.query(
+      `insert into help_requests (case_id, status, recipient) values ($1, $2, $3)
+       on conflict (case_id) do update set status = excluded.status, recipient = excluded.recipient`,
+      [caseId, state.help.status, state.help.recipient],
+    );
+  }
+}
+
+/**
+ * 空庫才種子：同一個交易內 ensureCase，再搶 case_state 的認領列；沒搶到就什麼都不寫。
+ */
+export async function seedDemo(
+  db: Db, caseId: string, createdAt: string, make: () => DemoState, person?: { id: string; name: string; age: number },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await ensureCase(tx, caseId, createdAt);
+    const state = make();
+    const claimed = await tx.query(
+      `insert into case_state (case_id, salt, source_digest, template_id) values ($1, $2, $3, $4)
+       on conflict do nothing returning case_id`,
+      [caseId, state.salt, state.sourceDigest, person?.id ?? 'CP-001'],
+    );
+    if (claimed.length === 0) return false;
+    if (person) {
+      await tx.query('update cases set name = coalesce(name, $2), age = coalesce(age, $3) where id = $1',
+        [caseId, person.name, person.age]);
+    }
+    await writeRows(tx, caseId, state, emptyBase);
+    return true;
+  });
+}
+
+async function rows(db: Db, table: string, caseId: string) {
+  return db.query<Row>(`select * from ${table} where case_id = $1 order by seq asc`, [caseId]);
+}
+
+export async function loadDemo(db: Db, caseId: string): Promise<Loaded> {
+  const [header] = await db.query<{ salt: string; source_digest: string }>(
+    'select salt, source_digest from case_state where case_id = $1', [caseId]);
+  if (!header) throw new Error(`找不到個案狀態：${caseId}`);
+
+  const sessions = (await rows(db, 'exercise_sessions', caseId)).reverse()
+    .map((row) => JSON.parse(row.body as string) as Session);
+  const extraIntake = (await rows(db, 'extra_intake', caseId)).map((row): IntakeRecord => ({
+    id: row.id as string,
+    receivedAt: row.received_at as string,
+    device: row.device as string,
+    sessionId: row.session_id as string | null,
+    check: row.data_check as IntakeRecord['check'],
+    handling: row.handling as string,
+    display: row.display as string,
+  }));
+  const extraAlerts = (await rows(db, 'extra_alerts', caseId)).map((row): SafetyAlert => ({
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    time: row.occurred_at as string,
+    level: row.level as SafetyAlert['level'],
+    title: row.title as string,
+    detail: row.detail as string,
+    rule: row.rule as string,
+    notified: row.notified as string,
+    resolution: row.resolution as string,
+  }));
+  const [taskRow] = await db.query<Row>('select * from care_tasks where case_id = $1', [caseId]);
+  const task: CareTask | null = taskRow ? {
+    id: taskRow.id as string,
+    status: taskRow.status as CareTask['status'],
+    report: taskRow.report as string,
+    owner: taskRow.owner as string,
+    due: taskRow.due as string,
+  } : null;
+  const [helpRow] = await db.query<Row>('select * from help_requests where case_id = $1', [caseId]);
+  const help: HelpRequest | null = helpRow ? {
+    status: helpRow.status as HelpRequest['status'],
+    recipient: helpRow.recipient as string,
+  } : null;
+  const timeline = (await rows(db, 'timeline_events', caseId)).map((row): TimelineEntry => ({
+    id: row.id as string,
+    time: row.occurred_at as string,
+    actor: row.actor as string,
+    title: row.title as string,
+    detail: row.detail as string,
+  }));
+  const agentLog = (await rows(db, 'agent_log_entries', caseId)).map((row): AgentEntry => ({
+    id: row.id as string,
+    time: row.occurred_at as string,
+    agent: row.agent as AgentEntry['agent'],
+    kind: row.kind as AgentEntry['kind'],
+    title: row.title as string,
+    detail: row.detail as string,
+  }));
+  const versions = (await rows(db, 'record_versions', caseId)).reverse().map((row): StoredVersion => {
+    const care: CareTask | null = row.care_id === null ? null : {
+      id: row.care_id as string,
+      status: row.care_status as CareTask['status'],
+      report: row.care_report as string,
+      owner: row.care_owner as string,
+      due: row.care_due as string,
+    };
+    const common = {
+      id: row.id as string,
+      previousId: row.previous_id as string | null,
+      time: row.occurred_at as string,
+      actor: row.actor as string,
+      description: row.description as string,
+      sourceDigest: row.source_digest as string,
+    };
+    return {
+      view: { ...common, versionDigest: row.version_digest as string },
+      envelope: { ...common, previousDigest: row.previous_digest as string | null, care },
+    };
+  });
+
+  const state: DemoState = {
+    salt: header.salt, sourceDigest: header.source_digest,
+    sessions, extraIntake, extraAlerts, task, help, timeline, agentLog, versions,
+  };
+  const base: Base = {
+    sessions: sessions.length, extraIntake: extraIntake.length, extraAlerts: extraAlerts.length,
+    timeline: timeline.length, agentLog: agentLog.length, versions: versions.length,
+    task: task ? { ...task } : null, help: help ? { ...help } : null,
+  };
+  return { state, base };
+}
+
+/**
+ * 只寫新增與變更的列。必須在交易內呼叫（傳 tx）。
+ * 任何集合比載入時短、或 salt／sourceDigest 變了，丟 Error（沒有任何路徑會這樣做，是未來改動的保護）。
+ */
+export async function saveDemo(tx: Db, caseId: string, { state, base }: Loaded): Promise<void> {
+  const shrunk = (['sessions', 'extraIntake', 'extraAlerts', 'timeline', 'agentLog', 'versions'] as const)
+    .filter((name) => state[name].length < base[name]);
+  if (shrunk.length) throw new Error(`狀態集合變短，拒絕寫回：${shrunk.join('、')}`);
+  const [header] = await tx.query<{ salt: string; source_digest: string }>(
+    'select salt, source_digest from case_state where case_id = $1', [caseId]);
+  if (!header || header.salt !== state.salt || header.source_digest !== state.sourceDigest) {
+    throw new Error('salt 或 sourceDigest 與載入時不同，拒絕寫回；重設要用 resetDemo');
+  }
+  await writeRows(tx, caseId, state, base);
+}
+
+const activityTables = [
+  'record_versions', 'agent_log_entries', 'timeline_events', 'help_requests', 'care_tasks',
+  'extra_alerts', 'extra_intake', 'exercise_sessions',
+] as const;
+
+/** 依子表→父表順序 delete 該個案所有活動列，再寫入 fresh。reviews 由 on delete cascade 清除。必須在交易內。 */
+export async function resetDemo(tx: Db, caseId: string, fresh: DemoState): Promise<void> {
+  for (const table of activityTables) await tx.query(`delete from ${table} where case_id = $1`, [caseId]);
+  await tx.query(
+    `insert into case_state (case_id, salt, source_digest) values ($1, $2, $3)
+     on conflict (case_id) do update set salt = excluded.salt, source_digest = excluded.source_digest`,
+    [caseId, fresh.salt, fresh.sourceDigest],
+  );
+  await writeRows(tx, caseId, fresh, emptyBase);
+}

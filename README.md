@@ -6,23 +6,84 @@
 
 使用 Node.js 20.17 以上的 20.x 版，或 Node.js 22.12 以上。初次安裝套件需要網路。
 
+本機需要 Docker 來跑 Supabase（macOS 可用 Colima）。Supabase CLI 是 repo 內的 devDependency，用 `npx supabase` 或下方的 npm scripts 執行，不必另外安裝。
+
+## 架構
+
+| 部分 | 內容 |
+| --- | --- |
+| 前端 | React 19、Vite，在 `web/`。開發時是 `http://127.0.0.1:5173`，`/api` 由 Vite 代理到後端。 |
+| 後端 | Next.js 16，放在 `backend/`，以 webpack 模式執行，埠 4173。只有一個 catch-all route，把 `/api/*` 轉給 `server/app.ts` 的處理器（吃 Web 標準 `Request`、回 `Response`），業務邏輯在 `server/`。 |
+| 登入 | Supabase Auth。前端用帳號密碼登入（帳號名稱會轉成 `<帳號>@careproof.test`），之後每個 `/api` 請求帶 `Authorization: Bearer <access token>`。 |
+| 資料 | PostgreSQL。完整版用本機 Supabase 的資料庫；也可用 PGlite，不必另外裝資料庫，資料存在 `.data/pglite`。兩者共用 `supabase/migrations/` 的同一份 SQL。 |
+
+後端先以 Supabase 的 JWKS 驗 JWT 簽章（ES256），再向 Supabase 確認這個 session 還有效，每個請求都確認，不快取。登出、停權或刪帳號之後，舊 token 立刻收到 401。確認不了（Supabase 連不上或回錯）時回 503，不放行。
+
 ## 啟動
 
-```powershell
-git clone git@github.com:Archercbc/CareProof-AI-Demo.git
-Set-Location CareProof-AI-Demo
+```sh
+git clone https://github.com/ola-ola-hackthon/CareProof-AI.git
+cd CareProof-AI
 npm ci
-npm start
+npm run setup
+npm run dev
 ```
 
-開啟 [本機網站](http://127.0.0.1:4173/)。開發可改用 `npm run dev` 後開啟 [開發網站](http://127.0.0.1:5173/)。開發模式的 API 仍走 `4173`，兩種模式切換前先停止當前服務。API 埠可用環境變數 `PORT` 改掉。
+`npm run setup` 依序啟動本機 Supabase、產生 `.env.local`、重設資料庫並灌入種子（含在 Supabase Auth 建立五個展示帳號）、驗證五個身份都能登入。也可以分開跑：`npm run db:start`、`npm run db:env`、`npm run db:reset`、`npm run db:check`。
+
+開發模式開啟 [開發網站](http://127.0.0.1:5173/)。要看建置後的版本，執行 `npm run build` 再 `npm start`，開啟 [本機網站](http://127.0.0.1:4173/)，前端與 API 是同一個服務。兩種模式都用 `4173` 的後端，切換前先停止當前服務。埠寫在 `package.json` 的 scripts 裡，沒有環境變數可改。
+
+用 PGlite 的話，把 `npm run setup` 改成依序執行 `npm run db:start`、`npm run db:env -- --pglite`、`npm run db:reset`、`npm run db:check`：`.env.local` 不寫 `DATABASE_URL`，改寫 `PGLITE_DIR=.data/pglite`。登入仍然靠 Supabase Auth，所以本機 Supabase 還是要啟動。收工用 `npm run db:stop`。
+
+資料在重啟後保留。要回到初始條件，執行 `npm run db:reset`。
+
+## 指令
+
+| 指令 | 做什麼 |
+| --- | --- |
+| `npm run dev` | 同時啟動後端（4173）與 Vite 前端（5173）。 |
+| `npm run build` | 型別檢查後，建置前端與後端。 |
+| `npm start` | 啟動建置後的服務（4173）。 |
+| `npm run typecheck` | 檢查 web、server、backend、e2e 的型別。 |
+| `npm test` | 後端測試，預設用記憶體裡的 PGlite，不需要 Supabase。設了 `TEST_DATABASE_URL`、`TEST_SUPABASE_URL`、`TEST_SUPABASE_SECRET_KEY`、`TEST_SUPABASE_PUBLISHABLE_KEY` 時，另外對真的 PostgreSQL 與 Supabase Auth 跑，否則那些案例略過。 |
+| `npm run test:e2e` | 先 `db:reset`（會清掉本機示範資料再重灌），再建置、在專用埠 4273 啟動，用 Chromium 跑 Playwright。第一次要先執行 `npx playwright install chromium`。 |
+| `npm run setup` | 啟動本機 Supabase、產生 `.env.local`、重設資料庫、驗證登入。 |
+| `npm run db:start`、`npm run db:stop` | 啟動、停止本機 Supabase。 |
+| `npm run db:env` | 產生 `.env.local`（權限 600，不進版控）。已存在時不覆寫；和目前的本機 Supabase 不一致會報錯，加 `-- --force` 才重新產生。`-- --pglite` 改用 PGlite。 |
+| `npm run db:migrate` | 套用 `supabase/migrations/` 尚未套用的 migration。 |
+| `npm run db:seed` | 灌入種子並建立展示帳號。可重跑，不改已有的資料。對非本機的 Supabase 預設拒絕，要設 `SEED_ALLOW_REMOTE=1` 與自訂的 `SEED_PASSWORD`（至少 12 字，不能是展示密碼）。 |
+| `npm run db:reset` | 重設資料庫並重新灌種子。只給本機用：`DATABASE_URL` 不是本機 Supabase 的資料庫就拒絕，`SUPABASE_URL` 也必須是本機；PGlite 只刪 `.data/` 底下的目錄。 |
+| `npm run db:check` | 驗證五個展示身份都能登入，且 `profiles` 與 Auth 帳號對得上。 |
+
+`db:reset` 會重灌整個資料庫，和介面上長輩的「重設」不同：後者只把個案內容還原，不動帳號與資料庫結構。
+
+## 環境變數
+
+`npm run db:env` 會用 `npx supabase status` 自動產生 `.env.local`，範例與說明見 `.env.example`。金鑰不要手寫進文件或提交。
+
+| 變數 | 用途 |
+| --- | --- |
+| `DATABASE_URL` | 外部 PostgreSQL 連線字串；本機 Supabase 是 `postgresql://postgres:postgres@127.0.0.1:54322/postgres`。沒設時用 PGlite。`db:seed`、`db:reset` 遇到帶查詢參數（例如 `?sslmode=`）的網址，會當成無法確認是本機而拒絕。 |
+| `PGLITE_DIR` | PGlite 資料目錄。`DATABASE_URL` 與 `PGLITE_DIR` 都沒設時預設 `.data/pglite`。 |
+| `SUPABASE_URL` | Supabase Auth 網址，必填。本機是 `http://127.0.0.1:54321`。 |
+| `SUPABASE_PUBLISHABLE_KEY` | 公開金鑰，必填，由 `npm run db:env` 自動產生。 |
+| `SUPABASE_SECRET_KEY` | 管理金鑰，只有 seed 腳本用來建立展示帳號，後端不讀。由 `npm run db:env` 自動產生，不可提交或外流。 |
+| `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` | 前端用，與上面的 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY` 相同，建置時打包進前端。 |
+| `CAREPROOF_DEMO_SWITCH` | 設成 `off` 關掉展示模式的切換角色；其他值或不設為開啟。 |
+| `SEED_PASSWORD` | seed 建立展示帳號用的密碼。本機不設時用下表的展示密碼。 |
+| `SEED_ALLOW_REMOTE` | `SUPABASE_URL` 或 `DATABASE_URL` 不是本機時，設成 `1` 才允許執行 seed。 |
+
+後端缺 `SUPABASE_URL` 或 `SUPABASE_PUBLISHABLE_KEY` 時，每個請求回 503，啟動訊息會寫缺哪個。
 
 ## 目錄
 
 | 路徑 | 內容 |
 | --- | --- |
 | `web/` | React 五角色工作區、圖表與照護流程 |
-| `server/` | Express 登入、授權、待辦與版本查驗 |
+| `backend/` | Next.js 入口，把 `/api/*` 轉給 `server/` |
+| `server/` | 登入驗證、授權、待辦與版本查驗的處理器，以及資料庫存取（`server/db/`）與本機設定指令（`server/setup/`） |
+| `supabase/` | 本機 Supabase 設定與資料庫 migration |
+| `e2e/` | Playwright 瀏覽器端對端測試 |
 | `shared/` | 前後端共用的運動、關係與版本契約 |
 | `docs/design.md` | 架構與介面設計 |
 
@@ -36,25 +97,39 @@ npm start
 | 運動教練 | `coach` | `Coach@CareProof26` |
 | 醫療人員 | `medical` | `Medical@CareProof26` |
 
-這些帳號限本機競賽版本使用。居服員、運動教練和醫療人員登入後，先從自己的授權名單選擇長輩。王奶奶已給家屬、居服員與教練 30 天授權。醫療帳號起初可查看林阿姨和李爺爺，接受王奶奶的邀請後，名單才會出現她的卡片。邀請碼有效 15 分鐘。可用一般視窗維持長輩登入，另開無痕視窗操作醫療帳號，當場對照核准與撤回的結果。若要從頭展示居服員綁定，可由長輩在「照護團隊」撤回林怡君的預設授權，再建立新邀請並用居服員帳號接受。
+這些帳號限本機競賽版本使用，是本機示範環境的公開密碼，由 `npm run db:seed` 建立。seed 腳本拒絕在遠端環境使用它們，本機 Supabase 也已關閉自助註冊。展示模式的切換角色，是用該角色的展示帳號重新登入。
+
+居服員、運動教練和醫療人員登入後，會先看到有權查看的長輩卡片。王奶奶已授權家屬、居服員及教練 30 天。醫療帳號初始可看林阿姨和李爺爺，接受王奶奶的邀請後才會多出她的卡片。既有本機環境可執行 `npm run db:migrate` 與 `npm run db:seed` 補上示範個案。邀請碼有效 15 分鐘。可用一般視窗維持長輩登入，另開無痕視窗操作醫療帳號，當場對照核准與撤回的結果。若要從頭展示居服員綁定，可由長輩在「照護團隊」撤回林怡君的預設授權，再建立新邀請並用居服員帳號接受。
 
 ## 三分鐘評審走法
 
 1. **長輩看得懂今天的紀錄**。登入長輩帳號，讀出 20 分鐘已完成。從本週運動與歷史紀錄找到心率缺測的場次，打開浮動照護小幫手問「為什麼心率有缺口」，再送出配戴回報。
 2. **真人把事情接起來**。家屬查看照護進度。居服員在待辦區接手，登記重新配戴與下一場回訪，確認結案。教練查看同條件的場次，對照運動量與資料完整度。
-3. **專業資料需本人同意**。先登入醫療帳號，確認名單中沒有王奶奶。長輩在「照護團隊」選擇指定醫療人員，確認分享內容與期限並建立邀請碼。醫療人員在自己的帳號輸入邀請碼，查看量測來源、空白區間和版本。
+3. **專業資料需本人同意**。先登入醫療帳號，確認名單裡沒有王奶奶。長輩在「照護團隊」選擇指定醫療人員，確認分享內容與期限並建立邀請碼。醫療人員在「服務個案」輸入邀請碼，點開新增的王奶奶卡片，查看量測來源、空白區間和版本。
 4. **展示可追溯性與撤回**。醫療端比對原樣版本與兩種查驗副本。切回長輩撤銷醫療的資料分享，再回到原醫療視窗重新載入或重做查驗，證明登入仍有效也無法繼續讀取個案。必要時另行展示主動求助，觀察站內通知及人工接手的時間。
 
 ## 開發與資料邊界
 
-```powershell
+```sh
 npm test
 npm run typecheck
 npm run build
 ```
 
-內建紀錄為合成資料。照護小幫手以規則讀取已授權的事實，通知留在站內，版本以本機基準比對。此版本於服務行程內保存登入及照護狀態，重啟服務會回到初始條件。部署前需要另行完成身分、永久儲存、設備串接、通知送達與外部存證驗證。更多設計見 [架構與 UI/UX 設計](docs/design.md)。
+內建紀錄為合成資料。照護小幫手以規則讀取已授權的事實，通知留在站內，版本以本機基準比對。登入與照護狀態存在 PostgreSQL 或 PGlite，重啟後保留，要回到初始條件請執行 `npm run db:reset`。部署前需要另行完成設備串接、通知送達與外部存證驗證，並處理下列限制。更多設計見 [架構與 UI/UX 設計](docs/design.md)。
+
+- 立即失效的代價：每個 API 請求多一次到 Supabase Auth 的往返；大量請求觸發 Supabase 限速時，後端會回 503。
+- 遠端部署前要設 `CAREPROOF_DEMO_SWITCH=off`，否則切換角色會把人登出。登入頁的「查詢帳號名稱」仍會顯示。
+- 後端逐案檢查授權，資料庫尚未啟用 RLS。示範環境有四位長輩，只有王奶奶有本人登入帳號，可操作邀請與撤回。
+- 開發模式下改 `server/` 的程式會熱重載，但改 `server/db/db.ts` 或資料庫相關的環境變數要重啟 `npm run dev`。
+- 後端改用 Next.js 之後，HTTP 行為和先前的版本有差異：GET、POST 以外的方法回 405；`HEAD` 回 404；路徑大小寫嚴格；結尾斜線會被 308 轉走；不解壓 gzip 的請求內文。
 
 ## 協作
 
 `main` 不接受直接推送。請從功能分支送 pull request，合併後才進入 `main`。
+
+pull request 與推送到 `main` 時，GitHub Actions 的 `jocow` workflow 會檢查 commit 訊息（第一行上限 72 字、不得有 AI 署名）與閘門（型別檢查加測試）。
+
+同樣的時機也會跑 `ci` workflow：在 runner 上用精簡的服務啟動本機 Supabase、產生 `.env.local`、重設資料庫並灌入種子、驗證五個身份都能登入，接著對真的 PostgreSQL 與 Supabase Auth 跑 `npm test`，再安裝 Chromium 跑 `npm run test:e2e`。失敗時會保留 Playwright 的紀錄。
+
+兩個 workflow 都不需要 repo secret。

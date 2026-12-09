@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AuthSession, AuthorizedSnapshot, RelationshipView } from '../shared/access.js';
 import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { Assistant } from './Assistant';
-import { casePath, RequestError, post, problemText, request } from './client';
+import { casePath, RequestError, onSessionRejected, post, problemText, request } from './client';
 import { CaseDirectory } from './CaseDirectory';
 import { CareTeam } from './CareTeam';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
@@ -11,68 +11,117 @@ import { findPage, rolePages, type PageId } from './pages';
 import { ElderBody, ElderHistory, ElderToday, FamilyOverview, FamilyWeekly } from './ReportViews';
 import { AgentLog, DataFlow } from './ShowcasePages';
 import { Sidebar } from './Sidebar';
-import { SignIn, Wordmark } from './SignIn';
+import { SignIn, Wordmark, signInAccount } from './SignIn';
+import { demoPasswords } from './demoAccounts';
+import { accessToken, requireSupabase, signOutLocal } from './supabase';
 import { roles, Seal, SkeletonPage } from './ui';
 import { CareQueue, CareSafety, CareService, MedicalClinical, MedicalLedger } from './WorkflowViews';
 
 type CaseState = 'loading' | 'ready' | 'unlinked' | 'failed';
 const curtainMinimum = 900;
+const expiredText = '登入已失效，請重新登入。';
 
 export function App() {
   const [account, setAccount] = useState<Account | null>();
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [demoSwitch, setDemoSwitch] = useState(false);
   const [curtain, setCurtain] = useState<{ role: Role; leaving: boolean } | null>(null);
-  const clearAccount = useCallback(() => setAccount(null), []);
+  // 登出或切換角色進行中：這段期間舊帳號請求的 401 不算「目前的登入失效」
+  const transition = useRef(false);
 
   const loadAccount = useCallback(async () => {
     setError('');
     try {
+      const { data } = await requireSupabase().auth.getSession();
       const [session, mode] = await Promise.all([
-        request<AuthSession>('/api/auth/session'),
+        data.session ? request<AuthSession>('/api/auth/session') : { account: null },
         request<{ enabled: boolean }>('/api/auth/demo-switch').catch(() => ({ enabled: false })),
       ]);
       setDemoSwitch(mode.enabled);
+      // Supabase 有 session、後端卻說沒有這個帳號：登出並回登入頁，不卡在載入畫面
+      if (data.session && !session.account) {
+        await signOutLocal();
+        setNotice(expiredText);
+      }
       setAccount(session.account);
     } catch (problem) {
       setError(problemText(problem));
     }
   }, []);
 
+  // failedToken 是被後端拒絕的 token（沒帶 token 時是 null）；只有它還是目前的 session 才算登入失效
+  const expireSession = useCallback(async (failedToken: string | null) => {
+    if (transition.current || await accessToken() !== failedToken || transition.current) return;
+    const done = signOutLocal();
+    setNotice(expiredText);
+    setAccount(null);
+    await done;
+  }, []);
+
+  const unauthorized = useCallback(() => { void expireSession(null); }, [expireSession]);
+
+  useEffect(() => onSessionRejected((token) => { void expireSession(token); }), [expireSession]);
+
   useEffect(() => { void loadAccount(); }, [loadAccount]);
 
-  // 切換角色：先拉下暖簾，再換帳號，至少停留一段時間讓轉場完整
+  function enter(next: Account) {
+    setNotice('');
+    setAccount(next);
+  }
+
+  async function signOut() {
+    transition.current = true;
+    try {
+      await signOutLocal();
+      setNotice('');
+      setAccount(null);
+    } finally {
+      transition.current = false;
+    }
+  }
+
+  // 切換角色：先拉下暖簾，登出目前帳號、用目標角色的展示帳號登入，至少停留一段時間讓轉場完整
   async function switchRole(role: Role) {
+    if (transition.current) return;
+    transition.current = true;
     setCurtain({ role, leaving: false });
     const started = performance.now();
+    // 舊工作台在第一個 await 之前就卸載（暖簾底下是啟動畫面）：登出進行中與新帳號就緒前，它的輪詢與 focus 事件都不會再送出請求
+    setAccount(undefined);
     try {
-      const { account: next } = await post<AuthSession>('/api/auth/demo-switch', { role });
+      await signOutLocal();
+      const next = await signInAccount(role, demoPasswords[role]);
       const wait = curtainMinimum - (performance.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      setAccount(next);
+      enter(next);
     } catch (problem) {
-      setError(problemText(problem));
+      // 目前帳號已登出，換不成功就回登入頁
+      setNotice(problemText(problem));
+      setAccount(null);
     } finally {
+      transition.current = false;
       // 先播放收起動畫，再移除暖簾
       setCurtain({ role, leaving: true });
       setTimeout(() => setCurtain(null), 420);
     }
   }
 
-  if (account === undefined) return (
+  // 暖簾與提示在三種畫面共用的外層：切換角色中途畫面換成啟動畫面時，暖簾仍是同一個實例，不會被卸載重掛
+  const screen = account === undefined ? (
     <main className="startup">
       <div className="startup__mark"><Wordmark /></div>
       {error
         ? <><p role="alert">{error}</p><button className="button button--outline" type="button" onClick={() => void loadAccount()}>重新載入</button></>
         : <p className="startup__status" role="status"><span className="dots" aria-hidden="true"><i /><i /><i /></span>正在開啟 CareProof</p>}
     </main>
-  );
+  ) : account === null
+    ? <SignIn onSignIn={enter} notice={notice} />
+    : <AccountWorkspace key={account.id} account={account} demoSwitch={demoSwitch} onSwitch={(role) => void switchRole(role)} onSignOut={signOut} onUnauthorized={unauthorized} />;
 
   return (
     <>
-      {account === null
-        ? <SignIn onSignIn={setAccount} />
-        : <AccountWorkspace key={account.id} account={account} demoSwitch={demoSwitch} onSwitch={(role) => void switchRole(role)} onSignOut={clearAccount} />}
+      {screen}
       {curtain && <Curtain role={curtain.role} leaving={curtain.leaving} />}
       {error && account !== undefined && <div className="toast" role="alert">{error}<button type="button" className="icon-button" aria-label="關閉" onClick={() => setError('')}><Icon name="close" size={16} /></button></div>}
     </>
@@ -99,7 +148,8 @@ export type WorkspaceProps = {
   account: Account;
   demoSwitch: boolean;
   onSwitch: (role: Role) => void;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
+  onUnauthorized: () => void;
 };
 
 function AccountWorkspace(props: WorkspaceProps) {
@@ -110,7 +160,7 @@ function AccountWorkspace(props: WorkspaceProps) {
   return <CaseWorkspace key={caseId} {...props} caseId={caseId} onCases={professional ? showCases : undefined} />;
 }
 
-function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, caseId, onCases }: WorkspaceProps & {
+function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, caseId, onCases }: WorkspaceProps & {
   caseId?: string;
   onCases?: () => void;
 }) {
@@ -130,7 +180,8 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, caseId, onCas
   const handleAccessError = useCallback((problem: unknown) => {
     if (!(problem instanceof RequestError)) return false;
     if (problem.status === 401) {
-      onSignOut();
+      // 有帶 token 的 401 由 client 通知 App 處理；這裡處理沒帶 token（登入狀態已不在）的情況
+      onUnauthorized();
       return true;
     }
     if (problem.status === 403) {
@@ -144,7 +195,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, caseId, onCas
       return true;
     }
     return false;
-  }, [onSignOut, onCases]);
+  }, [onUnauthorized, onCases]);
 
   const loadWorkspace = useCallback(async () => {
     if (mutationInProgress.current) return;
@@ -227,8 +278,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, caseId, onCas
   }
 
   async function signOut() {
-    const result = await perform(() => post<AuthSession>('/api/auth/logout', {}));
-    if (result) onSignOut();
+    await perform(onSignOut);
   }
 
   function move(next: PageId) {
