@@ -1,0 +1,58 @@
+# jocow 的 CI：跑和本機 git hook（pre-push）同一套檢查。
+# 由 jocow 的 install_ci.py 產生。檢查本身在 .jocow/ci/（也要 commit）；要改檢查，請改 jocow 再重跑 install_ci.py。
+# 專案自己需要的安裝步驟（npm ci、pip install 之類）加在下面「專案的安裝步驟」那裡。
+# 重跑 install_ci.py 不會蓋掉這個檔，除非加 --force。
+name: jocow
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # commit 的作者與 committer 不能是 AI 工具。訊息內文（Co-Authored-By、Generated with）由下面的 jocow 檢查擋。
+      # 放在安裝步驟前面：相依套件裝不起來也照樣會檢查。
+      - name: commit 作者不能是 AI 工具
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ -n "$BASE" ] && [ "$BASE" != "$zero" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            set -- "$BASE..$HEAD"
+          else
+            set -- -1 "$HEAD"
+          fi
+          bad=$(git log --format='%h %an <%ae> / %cn <%ce>' "$@" \
+            | grep -iE 'claude|anthropic|cursoragent|copilot|openai|chatgpt|codex|devin-ai-integration' || true)
+          if [ -n "$bad" ]; then
+            echo "❌ 這些 commit 的作者或 committer 是 AI 工具，請改成你自己的身分再推："
+            echo "$bad"
+            echo "改法：git rebase -i <base> --exec 'git commit --amend --no-edit --reset-author'"
+            exit 1
+          fi
+          echo "✅ 作者與 committer 都不是 AI 工具"
+
+      # 專案的安裝步驟：閘門指令需要的相依套件裝在這裡。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: jocow 檢查（副本、commit 訊息、指令檔、閘門）
+        run: python3 .jocow/ci/ci.py --base "$BASE" --head "$HEAD"
