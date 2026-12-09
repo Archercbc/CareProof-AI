@@ -16,6 +16,10 @@ export default defineConfig([
     ".jocow/",
     ".data/",
     "supabase/",
+    "blockchain/artifacts/",
+    "blockchain/cache/",
+    "blockchain/node_modules/",
+    "blockchain/typechain-types/",
   ]),
   {
     files: ["**/*.ts", "**/*.tsx"],

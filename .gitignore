@@ -10,6 +10,9 @@ backend/public/
 backend/next-env.d.ts
 test-results/
 playwright-report/
+blockchain/artifacts/
+blockchain/cache/
+blockchain/typechain-types/
 
 # jocow
 .jocow/runs/
