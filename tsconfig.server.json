@@ -4,11 +4,10 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "rootDir": ".",
-    "outDir": "dist/server",
+    "noEmit": true,
     "strict": true,
-    "skipLibCheck": true,
-    "noEmitOnError": true
+    "skipLibCheck": true
   },
   "include": ["server", "shared"],
-  "exclude": ["server/*.test.ts"]
+  "exclude": ["server/**/*.test.ts"]
 }

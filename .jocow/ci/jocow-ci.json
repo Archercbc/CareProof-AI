@@ -1,0 +1,10 @@
+{
+  "plugin_version": "0.1.0",
+  "files": {
+    "ci.py": "f2c75d496048b5306ef5a0ee8737ef9d62750a5a899ae941c5c5494c3f4e5faf",
+    "commit_msg.py": "d4223aa7e2604b2f466f5106d0d4d45f994bfefb40316b4afb2edcd065626697",
+    "prepush.py": "77c6a4ea1ee20669667746a5c5452060310f0f71317fa07fdc775adfe260cd0a",
+    "check_agents_md.py": "d5aa648530d904d07542bbb42b1e63aedce9219fdf3f8e7020d341588a82f42d",
+    "jocowlib.py": "f70e026b113982e718306085017a02b3f90f85d0e396a8dbb317c128f2a6eacd"
+  }
+}

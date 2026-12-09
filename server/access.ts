@@ -1,53 +1,46 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
-import type { Account, DirectoryAccount, Invite, Link, RelationshipView, ShareDays } from '../shared/access.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { Account, AccessScope, DirectoryAccount, Invite, Link, RelationshipView, ShareDays } from '../shared/access.js';
+import { lockCase } from './db/cases.js';
+import type { Db } from './db/db.js';
+import {
+  insertInvite, insertLink, listInvites, listLinks, setInviteStatus, setLinkNotifications,
+  setLinkRevoked, type StoredInvite,
+} from './db/access-store.js';
+import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
 import { DemoError } from './demo.js';
 
-export const caseId = 'CP-001';
-export const sessionLifetime = 8 * 60 * 60 * 1000;
+export const defaultCaseId = 'CP-001';
 const inviteLifetime = 15 * 60 * 1000;
 const day = 24 * 60 * 60 * 1000;
 const institution = 'CareProof 居家照護中心';
 
-const owner: Account = { id: 'elder', username: 'elder', name: '王奶奶', role: 'elder', organization: null };
-const directory: DirectoryAccount[] = [
-  { id: 'family', username: 'family', name: '王雅君', role: 'family', organization: null,
-    scopes: ['exercise-summary', 'care-status'] },
-  { id: 'care', username: 'care', name: '林怡君', role: 'care', organization: institution,
-    scopes: ['exercise-summary', 'care-workflow', 'care-history'] },
-  { id: 'coach', username: 'coach', name: '陳信宇', role: 'coach', organization: institution,
-    scopes: ['exercise-summary', 'exercise-detail'] },
-  { id: 'medical', username: 'medical', name: '周映彤', role: 'medical', organization: institution,
+/** 只當種子資料：authUserId 是之後 seed 腳本在 Supabase Auth 建帳號用的固定 uuid。 */
+export const demoProfiles: readonly Profile[] = [
+  { id: 'elder', authUserId: '00000000-0000-4000-8000-000000000001', username: 'elder', name: '王奶奶',
+    role: 'elder', organization: null, scopes: [] },
+  { id: 'family', authUserId: '00000000-0000-4000-8000-000000000002', username: 'family', name: '王雅君',
+    role: 'family', organization: null, scopes: ['exercise-summary', 'care-status'] },
+  { id: 'care', authUserId: '00000000-0000-4000-8000-000000000003', username: 'care', name: '林怡君',
+    role: 'care', organization: institution, scopes: ['exercise-summary', 'care-workflow', 'care-history'] },
+  { id: 'coach', authUserId: '00000000-0000-4000-8000-000000000004', username: 'coach', name: '陳信宇',
+    role: 'coach', organization: institution, scopes: ['exercise-summary', 'exercise-detail'] },
+  { id: 'medical', authUserId: '00000000-0000-4000-8000-000000000005', username: 'medical', name: '周映彤',
+    role: 'medical', organization: institution,
     scopes: ['exercise-summary', 'exercise-detail', 'care-history', 'version-verify'] },
 ];
-
-const fixtureHashes: Record<string, string> = {
-  elder: 'b384b5ee025d3a2be7d0ddd9debd1f8dcb8824824a00fd8c96eadf6b2d07d408',
-  family: '6c95fd90760de29059809c069749f5aa90c86c719ac962f6d0e6985f60d2137c',
-  care: '305b5251c30e5878c7c19a6c795c27276a5539395ce51d95a0369211abbdd006',
-  coach: '939a39cd3162c9f385c455d7971e3fc188c0e4c46df588989b35fe1e7599b553',
-  medical: '67b2f51f98273ef5a52dec8884b1cb41ec87c8f3f214aedef20c4860b11bcaac',
-  unknown: '06d23c7242fb505c553c8b2cb702f8c12600d5e65aa4628c631e701cbda60049',
-};
-
-const accounts = [owner, ...directory].map(({ id, username, name, role, organization }) =>
-  ({ id, username, name, role, organization }));
-
-type StoredInvite = Omit<Invite, 'code'> & { codeDigest: string };
-type LoginSession = { account: Account; expiresAt: number };
 
 function hash(value: string) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-async function verifyPassword(account: Account | undefined, password: string) {
-  const fixtureId = account?.id ?? 'unknown';
-  const salt = 'careproof-local-fixture-v1-' + fixtureId;
-  const received = await new Promise<Buffer>((resolve, reject) =>
-    scrypt(password, salt, 32, (error, key) => error ? reject(error) : resolve(key)));
-  return timingSafeEqual(Buffer.from(fixtureHashes[fixtureId], 'hex'), received);
+// 對外的帳號不帶 auth 使用者 id 與授權範圍
+function toAccount({ id, username, name, role, organization }: Account): Account {
+  return { id, username, name, role, organization };
 }
 
-function makeLink(account: DirectoryAccount, now: number, days: ShareDays, notifications: boolean): Link {
+function makeLink(
+  account: DirectoryAccount, caseId: string, now: number, days: ShareDays, notifications: boolean,
+): Link {
   return {
     id: randomUUID(),
     account,
@@ -61,17 +54,58 @@ function makeLink(account: DirectoryAccount, now: number, days: ShareDays, notif
   };
 }
 
-export function requireOwner(account: Account) {
-  if (account.id !== owner.id) throw new DemoError(403, '只有個案本人可以管理分享授權。');
+/** 目前只有一個個案，它的 owner 是 profiles 裡這個 id 的帳號；是不是本人只看 id，不看 role。 */
+const ownerId = 'elder';
+
+/** 帳號目錄：個案本人以外的帳號。每次操作都從資料庫讀（交易內用 tx），不留啟動時的快取。 */
+async function readDirectory(db: Db) {
+  const accounts: DirectoryAccount[] = (await listProfiles(db))
+    .filter(({ id }) => id !== ownerId)
+    .map((profile) => ({ ...toAccount(profile), scopes: profile.scopes }));
+  return {
+    accounts,
+    find: (accountId: string) => accounts.find((account) => account.id === accountId),
+    // 能被列入個案照護安排的帳號：家屬，或同機構的人員
+    eligible: (accountId: string) => accounts.find((account) => account.id === accountId
+      && (account.role === 'family' || account.organization === institution)),
+  };
 }
 
-export function createAccess(now: () => number) {
-  const startedAt = now();
-  const links = directory
+type Directory = Awaited<ReturnType<typeof readDirectory>>;
+
+/** 連結有效且含這個 scope：交易外（requireCase 取到的連結）與交易內（hasScopeIn）用同一份判斷。 */
+export function hasScope(link: Link | null, scope: AccessScope) {
+  return link?.scopes.includes(scope) ?? false;
+}
+
+/** 種子用的初始授權連結：目錄裡除了醫療人員以外的帳號，30 天。profiles 要先種子。 */
+export async function initialLinks(db: Db, caseId: string, now: number): Promise<Link[]> {
+  const directory = await readDirectory(db);
+  return directory.accounts
     .filter(({ role }) => role !== 'medical')
-    .map((account) => makeLink(account, startedAt, 30, false));
-  const invitations: StoredInvite[] = [];
-  const sessions = new Map<string, LoginSession>();
+    .map((account) => makeLink(account, caseId, now, 30, false));
+}
+
+export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId) {
+  // 啟動時不寫入任何資料：示範資料與帳號由 npm run db:seed 建立
+  if (!(await listProfiles(db)).some(({ id }) => id === ownerId)) {
+    throw new Error(`profiles 裡沒有個案本人（id = ${ownerId}）的帳號；請先執行 npm run db:seed。`);
+  }
+
+  function isOwner(account: Account) {
+    return account.id === ownerId;
+  }
+
+  function requireOwner(account: Account) {
+    if (!isOwner(account)) throw new DemoError(403, '只有個案本人可以管理分享授權。');
+  }
+
+  const mutate = <T>(fn: (tx: Db, links: Link[], invites: StoredInvite[], directory: Directory) => Promise<T>) =>
+    db.transaction(async (tx) => {
+      await lockCase(tx, caseId);
+      const directory = await readDirectory(tx);
+      return fn(tx, await listLinks(tx, caseId, directory.find), await listInvites(tx, caseId, directory.find), directory);
+    });
 
   function linkStatus(link: Link): Link['status'] {
     if (link.revokedAt) return 'revoked';
@@ -83,62 +117,43 @@ export function createAccess(now: () => number) {
     return Date.parse(invite.expiresAt) <= now() ? 'expired' : 'pending';
   }
 
-  function getDirectoryAccount(accountId: string) {
-    return directory.find((account) => account.id === accountId
-      && (account.role === 'family' || account.organization === institution));
-  }
-
-  function activeLink(accountId: string) {
-    if (!getDirectoryAccount(accountId)) return null;
+  function findActiveLink(links: Link[], directory: Directory, accountId: string) {
+    if (!directory.eligible(accountId)) return null;
     return links.find((link) => link.account.id === accountId && link.caseId === caseId
       && linkStatus(link) === 'active') ?? null;
   }
 
-  async function login(username: string, password: string) {
-    const account = accounts.find((item) => item.username === username.toLowerCase());
-    const valid = await verifyPassword(account, password);
-    if (!account || !valid) throw new DemoError(401, '帳號或密碼不正確。');
-    return startSession(account);
+  // 在別人已上鎖的交易裡查連結（傳 tx），和交易外（傳 db）共用同一份判斷
+  async function activeLinkIn(conn: Db, accountId: string) {
+    const directory = await readDirectory(conn);
+    return findActiveLink(await listLinks(conn, caseId, directory.find), directory, accountId);
   }
 
-  // 展示模式：已登入者可改用另一個角色的內建帳號，授權仍依該帳號的照護關係判定
-  function loginAs(role: Account['role']) {
-    const account = accounts.find((item) => item.role === role);
-    if (!account) throw new DemoError(404, '找不到這個角色的展示帳號。');
-    return startSession(account);
+  function activeLink(accountId: string) {
+    return activeLinkIn(db, accountId);
   }
 
-  function startSession(account: Account) {
-    const token = randomBytes(32).toString('hex');
-    const time = now();
-    for (const [key, item] of sessions) {
-      if (item.expiresAt <= time) sessions.delete(key);
-    }
-    sessions.set(hash(token), { account, expiresAt: time + sessionLifetime });
-    return { account, token };
+  async function hasScopeIn(tx: Db, accountId: string, scope: AccessScope) {
+    return hasScope(await activeLinkIn(tx, accountId), scope);
   }
 
-  function findSession(token: string | undefined) {
-    if (!token) return null;
-    const key = hash(token);
-    const session = sessions.get(key);
-    if (session && session.expiresAt > now()) return session.account;
-    sessions.delete(key);
-    return null;
+  // 每次查資料庫，不用啟動時載入的清單：帳號被移除後，已簽發的 token 立刻對不到人
+  async function accountForAuthUser(authUserId: string): Promise<Account | null> {
+    const profile = await findProfileByAuthUser(db, authUserId);
+    return profile && toAccount(profile);
   }
 
-  function logout(token: string | undefined) {
-    if (token) sessions.delete(hash(token));
-  }
-
-  function relationships(account: Account, issued?: { id: string; code: string }): RelationshipView {
-    const isOwner = account.id === owner.id;
+  function buildView(
+    links: Link[], invitations: StoredInvite[], account: Account, directory: Directory,
+    issued?: { id: string; code: string },
+  ): RelationshipView {
+    const owner = isOwner(account);
     return {
       links: links
-        .filter((link) => isOwner || link.account.id === account.id)
+        .filter((link) => owner || link.account.id === account.id)
         .map((link) => ({ ...link, status: linkStatus(link) })),
-      directory: isOwner ? directory : [],
-      invitations: isOwner ? invitations.map(({ codeDigest: _, ...invite }) => ({
+      directory: owner ? directory.accounts : [],
+      invitations: owner ? invitations.map(({ codeDigest: _, ...invite }) => ({
         ...invite,
         status: inviteStatus({ ...invite, codeDigest: _ }),
         ...(issued?.id === invite.id ? { code: issued.code } : {}),
@@ -146,68 +161,92 @@ export function createAccess(now: () => number) {
     };
   }
 
-  function issue(account: Account, targetId: string, days: ShareDays) {
+  async function relationships(account: Account, issued?: { id: string; code: string }) {
+    const directory = await readDirectory(db);
+    return buildView(
+      await listLinks(db, caseId, directory.find), await listInvites(db, caseId, directory.find), account, directory, issued,
+    );
+  }
+
+  async function issue(account: Account, targetId: string, days: ShareDays) {
     requireOwner(account);
-    const recipient = getDirectoryAccount(targetId);
-    if (!recipient) throw new DemoError(404, '這個帳號尚未列入個案的照護安排。');
-    if (activeLink(targetId)) throw new DemoError(409, '這個帳號已有有效的個案授權。');
-    const previous = invitations.find((item) => item.account.id === targetId && inviteStatus(item) === 'pending');
-    if (previous) previous.status = 'revoked';
-    const time = now();
-    const id = randomUUID();
-    const code = randomBytes(6).toString('hex').toUpperCase();
-    invitations.unshift({
-      id,
-      account: recipient,
-      caseId,
-      days,
-      issuedAt: new Date(time).toISOString(),
-      expiresAt: new Date(time + inviteLifetime).toISOString(),
-      status: 'pending',
-      codeDigest: hash(code),
+    return mutate(async (tx, links, invitations, directory) => {
+      const recipient = directory.eligible(targetId);
+      if (!recipient) throw new DemoError(404, '這個帳號尚未列入個案的照護安排。');
+      if (findActiveLink(links, directory, targetId)) throw new DemoError(409, '這個帳號已有有效的個案授權。');
+      const previous = invitations.find((item) => item.account.id === targetId && inviteStatus(item) === 'pending');
+      if (previous) {
+        await setInviteStatus(tx, caseId, previous.id, 'revoked');
+        previous.status = 'revoked';
+      }
+      const time = now();
+      const id = randomUUID();
+      const code = randomBytes(6).toString('hex').toUpperCase();
+      const created: StoredInvite = {
+        id,
+        account: recipient,
+        caseId,
+        days,
+        issuedAt: new Date(time).toISOString(),
+        expiresAt: new Date(time + inviteLifetime).toISOString(),
+        status: 'pending',
+        codeDigest: hash(code),
+      };
+      await insertInvite(tx, caseId, created);
+      return buildView(links, [created, ...invitations], account, directory, { id, code });
     });
-    return relationships(account, { id, code });
   }
 
-  function accept(account: Account, code: string, notifications: boolean) {
+  async function accept(account: Account, code: string, notifications: boolean) {
     const digest = hash(code);
-    const invite = invitations.find((item) => item.codeDigest === digest);
-    if (!invite) throw new DemoError(404, '找不到這組邀請碼。');
-    const directoryAccount = getDirectoryAccount(account.id);
-    if (invite.account.id !== account.id || invite.caseId !== caseId || !directoryAccount) {
-      throw new DemoError(403, '這組邀請碼只限被邀請的帳號使用。');
-    }
-    if (inviteStatus(invite) !== 'pending' || activeLink(account.id)) {
-      throw new DemoError(409, '這組邀請碼已使用、撤回或過期。');
-    }
-    invite.status = 'accepted';
-    links.unshift(makeLink(directoryAccount, now(), invite.days, notifications));
-    return relationships(account);
+    return mutate(async (tx, links, invitations, directory) => {
+      const invite = invitations.find((item) => item.codeDigest === digest);
+      if (!invite) throw new DemoError(404, '找不到這組邀請碼。');
+      const directoryAccount = directory.eligible(account.id);
+      if (invite.account.id !== account.id || invite.caseId !== caseId || !directoryAccount) {
+        throw new DemoError(403, '這組邀請碼只限被邀請的帳號使用。');
+      }
+      if (inviteStatus(invite) !== 'pending' || findActiveLink(links, directory, account.id)) {
+        throw new DemoError(409, '這組邀請碼已使用、撤回或過期。');
+      }
+      const created = makeLink(directoryAccount, caseId, now(), invite.days, notifications);
+      await setInviteStatus(tx, caseId, invite.id, 'accepted');
+      await insertLink(tx, caseId, created);
+      invite.status = 'accepted';
+      return buildView([created, ...links], invitations, account, directory);
+    });
   }
 
-  function revoke(account: Account, linkId: string) {
+  async function revoke(account: Account, linkId: string) {
     requireOwner(account);
-    const link = links.find((item) => item.id === linkId && item.caseId === caseId);
-    if (link && linkStatus(link) === 'active') {
-      link.revokedAt = new Date(now()).toISOString();
-      return relationships(account);
-    }
-    const invite = invitations.find((item) => item.id === linkId && item.caseId === caseId);
-    if (invite && inviteStatus(invite) === 'pending') {
-      invite.status = 'revoked';
-      return relationships(account);
-    }
-    throw new DemoError(404, '找不到可以撤回的分享授權或邀請。');
+    return mutate(async (tx, links, invitations, directory) => {
+      const link = links.find((item) => item.id === linkId && item.caseId === caseId);
+      if (link && linkStatus(link) === 'active') {
+        link.revokedAt = new Date(now()).toISOString();
+        await setLinkRevoked(tx, caseId, link.id, link.revokedAt);
+        return buildView(links, invitations, account, directory);
+      }
+      const invite = invitations.find((item) => item.id === linkId && item.caseId === caseId);
+      if (invite && inviteStatus(invite) === 'pending') {
+        await setInviteStatus(tx, caseId, invite.id, 'revoked');
+        invite.status = 'revoked';
+        return buildView(links, invitations, account, directory);
+      }
+      throw new DemoError(404, '找不到可以撤回的分享授權或邀請。');
+    });
   }
 
-  function setNotifications(account: Account, enabled: boolean) {
-    const link = activeLink(account.id);
-    if (account.role !== 'family' || !link) {
-      throw new DemoError(403, '家屬可在個案分享授權有效時設定通知。');
-    }
-    link.notifications = enabled;
-    return relationships(account);
+  async function setNotifications(account: Account, enabled: boolean) {
+    return mutate(async (tx, links, invitations, directory) => {
+      const link = findActiveLink(links, directory, account.id);
+      if (account.role !== 'family' || !link) {
+        throw new DemoError(403, '家屬可在個案分享授權有效時設定通知。');
+      }
+      await setLinkNotifications(tx, caseId, link.id, enabled);
+      link.notifications = enabled;
+      return buildView(links, invitations, account, directory);
+    });
   }
 
-  return { login, loginAs, findSession, logout, relationships, activeLink, issue, accept, revoke, setNotifications };
+  return { accountForAuthUser, isOwner, requireOwner, relationships, activeLink, activeLinkIn, hasScopeIn, issue, accept, revoke, setNotifications };
 }

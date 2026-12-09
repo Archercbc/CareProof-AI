@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import express, { type ErrorRequestHandler, type Request } from 'express';
-import type { Account, AuthSession, Review, ShareDays } from '../shared/access.js';
+import type { Account, AuthSession, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
-import { createAccess, requireOwner, sessionLifetime } from './access.js';
-import { createDemo, DemoError } from './demo.js';
+import { createAccess, defaultCaseId, hasScope } from './access.js';
+import type { Authenticator } from './auth.js';
+import type { Db } from './db/db.js';
+import { addReview, listReviews } from './db/review-store.js';
+import { createDemo, DemoError, snapshot as snapshotOf, type Guard } from './demo.js';
 import { chatReply, project } from './workspace.js';
-
-const cookieName = 'careproof_session';
 
 const actionRoles = {
   report: 'elder',
@@ -19,14 +19,9 @@ const actionRoles = {
   reset: 'elder',
 } satisfies Record<ActionRequest['action'], Role>;
 
-function sessionToken(request: Request) {
-  const cookie = request.headers.cookie;
-  if (!cookie) return undefined;
-  return cookie.match(/(?:^|;\s*)careproof_session=([a-f0-9]{64})(?=;|$)/)?.[1];
-}
-
-function sessionCookie(request: Request) {
-  return { httpOnly: true, sameSite: 'strict' as const, path: '/', secure: request.secure };
+// 只認 Authorization 標頭：Bearer（不分大小寫）、一個空白、token
+function bearerToken(request: Request) {
+  return /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
 }
 
 function readObject(body: unknown) {
@@ -36,9 +31,13 @@ function readObject(body: unknown) {
   return body as Record<string, unknown>;
 }
 
+// 不成對的高位或低位代理字元（不加 u 旗標，逐個 UTF-16 單元比對）
+const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
 function readText(value: unknown, max: number, label: string) {
   const text = typeof value === 'string' ? value.trim() : '';
-  if (!text || text.length > max) throw new DemoError(400, label);
+  // PostgreSQL 的 text 不收 NUL 與不成對的代理字元，進來時就擋掉
+  if (!text || text.length > max || text.includes('\u0000') || loneSurrogate.test(text)) throw new DemoError(400, label);
   return text;
 }
 
@@ -154,198 +153,240 @@ function failure(error: string): ApiError {
   return { error };
 }
 
-const handleError: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
-  if (error instanceof DemoError) {
-    response.status(error.status).json(failure(error.message));
-  } else if (error instanceof SyntaxError) {
-    response.status(400).json(failure('JSON 格式錯誤。'));
-  } else if (error instanceof Error && 'status' in error && error.status === 413) {
-    response.status(413).json(failure('請縮短輸入內容。'));
-  } else {
-    response.status(500).json(failure('服務暫時無法完成操作，請再試一次。'));
+function json(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
+function handleError(error: unknown) {
+  if (error instanceof DemoError) return json(failure(error.message), error.status);
+  if (error instanceof SyntaxError) return json(failure('JSON 格式錯誤。'), 400);
+  console.error(error);
+  return json(failure('服務暫時無法完成操作，請再試一次。'), 500);
+}
+
+const bodyLimit = 8192;
+
+// 以實際讀到的位元組數為準，不信 Content-Length
+async function readLimitedText(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > bodyLimit) {
+      await reader.cancel();
+      throw new DemoError(413, '請縮短輸入內容。');
+    }
+    chunks.push(value);
   }
-};
+  return Buffer.concat(chunks).toString('utf8');
+}
 
-const roleNames = ['elder', 'family', 'care', 'coach', 'medical'] as const satisfies readonly Role[];
+// 和 express.json 一樣：只有 POST 且 Content-Type 是 JSON 才解析（嚴格模式，只收物件與陣列）；其他情況沒有內文
+async function readBody(request: Request): Promise<unknown> {
+  const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (request.method !== 'POST' || type !== 'application/json') return undefined;
+  const text = await readLimitedText(request);
+  if (text.length === 0) return {};
+  const first = text.trimStart()[0];
+  if (first !== '{' && first !== '[') throw new SyntaxError('JSON 格式錯誤。');
+  return JSON.parse(text);
+}
 
-export function createApp({ webRoot, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
-  webRoot?: string;
+function rejectForeignOrigin(request: Request) {
+  const origin = request.headers.get('origin');
+  if (request.method !== 'POST' || !origin) return;
+  const foreign = () => new DemoError(403, '請從工作台送出這項操作。');
+  let host: string;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    throw foreign();
+  }
+  if (host !== request.headers.get('host')) throw foreign();
+}
+
+type Handler = (context: { request: Request; body: unknown }) => unknown;
+
+export async function createApp({ db, authenticator, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
+  db: Db;
+  authenticator: Authenticator;
   now?: () => number;
   demoSwitch?: boolean;
-} = {}) {
-  const app = express();
-  const demo = createDemo();
-  const access = createAccess(now);
-  const reviews: Review[] = [];
+}) {
+  const routes = new Map<string, Handler>();
+  const route = (method: 'GET' | 'POST', path: string, handler: Handler) => {
+    routes.set(method + ' /api' + path, handler);
+  };
+  const caseId = defaultCaseId;
+  const demo = await createDemo({ db, now, caseId });
+  const access = await createAccess(db, now, caseId);
 
-  function requireAccount(request: Request) {
-    const account = access.findSession(sessionToken(request));
+  // 沒有 token、token 無效、或 token 對不到 profiles 的人都是 null；驗證服務連不上無法判斷，回 503，不放行
+  async function findAccount(request: Request) {
+    const token = bearerToken(request);
+    if (!token) return null;
+    const verified = await authenticator.verify(token).catch((error: unknown) => {
+      // 只記錯誤的種類：不記 token，也不記可能帶有網址或內容的完整訊息
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? ` ${error.code}` : '';
+      console.error('[auth] 登入驗證服務失敗：' + (error instanceof Error ? error.name : typeof error) + code);
+      throw new DemoError(503, '登入驗證服務暫時無法使用，請稍後再試。');
+    });
+    return verified ? access.accountForAuthUser(verified.userId) : null;
+  }
+
+  async function requireAccount(request: Request) {
+    const account = await findAccount(request);
     if (!account) throw new DemoError(401, '請先登入。');
     return account;
   }
 
-  function requireCase(request: Request) {
-    const account = requireAccount(request);
-    const owner = account.role === 'elder';
-    const link = owner ? null : access.activeLink(account.id);
+  async function requireCase(request: Request) {
+    const account = await requireAccount(request);
+    const owner = access.isOwner(account);
+    const link = owner ? null : await access.activeLink(account.id);
     if (!owner && !link) throw new DemoError(403, '目前沒有這位長輩的有效分享授權。');
     return { account, owner, link };
   }
 
-  function requireMedicalVersionAccess(request: Request) {
-    const context = requireCase(request);
-    if (context.account.role !== 'medical' || !context.link?.scopes.includes('version-verify')) {
-      throw new DemoError(403, '目前帳號沒有紀錄版本的存取權限。');
+  async function requireMedicalVersionAccess(request: Request) {
+    const context = await requireCase(request);
+    if (context.account.role !== 'medical' || !hasScope(context.link, 'version-verify')) {
+      throw deniedVersionAccess();
     }
     return context;
   }
 
-  app.disable('x-powered-by');
-  app.use('/api', (request, response, next) => {
-    response.set('Cache-Control', 'no-store');
-    const origin = request.get('Origin');
-    if (request.method === 'POST' && origin && origin !== request.protocol + '://' + request.get('Host')) {
-      next(new DemoError(403, '請從工作台送出這項操作。'));
-      return;
-    }
-    next();
-  });
-  app.use('/api', express.json({ limit: '8kb' }));
+  const deniedVersionAccess = () => new DemoError(403, '目前帳號沒有紀錄版本的存取權限。');
+  const deniedCareWork = () => new DemoError(403, '目前帳號沒有照護工作權限。');
 
-  app.get('/api/health', (_request, response) => response.json({ status: 'ok' }));
-  app.get('/api/auth/session', (request, response) => {
-    const account = access.findSession(sessionToken(request));
-    response.json({ account } satisfies AuthSession);
+  route('GET', '/health', () => ({ status: 'ok' }));
+  route('GET', '/auth/session', async ({ request }) => {
+    return { account: await findAccount(request) } satisfies AuthSession;
   });
-  app.post('/api/auth/login', async (request, response) => {
-    const body = readObject(request.body);
-    const username = readText(body.username, 80, '請輸入帳號。');
-    const password = body.password;
-    if (typeof password !== 'string' || !password || password.length > 128) {
-      throw new DemoError(400, '請輸入密碼。');
-    }
-    const { account, token } = await access.login(username, password);
-    access.logout(sessionToken(request));
-    response.cookie(cookieName, token, { ...sessionCookie(request), maxAge: sessionLifetime });
-    response.json({ account } satisfies AuthSession);
+  route('GET', '/auth/demo-switch', () => ({ enabled: demoSwitch }));
+  route('GET', '/relationships', async ({ request }) => {
+    return await access.relationships(await requireAccount(request));
   });
-  app.get('/api/auth/demo-switch', (_request, response) => {
-    response.json({ enabled: demoSwitch });
-  });
-  app.post('/api/auth/demo-switch', (request, response) => {
-    if (!demoSwitch) throw new DemoError(404, '展示模式未啟用。');
-    requireAccount(request);
-    const { role } = readObject(request.body);
-    if (typeof role !== 'string' || !(roleNames as readonly string[]).includes(role)) {
-      throw new DemoError(400, '請選擇要切換的角色。');
-    }
-    const { account, token } = access.loginAs(role as Role);
-    access.logout(sessionToken(request));
-    response.cookie(cookieName, token, { ...sessionCookie(request), maxAge: sessionLifetime });
-    response.json({ account } satisfies AuthSession);
-  });
-  app.post('/api/auth/logout', (request, response) => {
-    access.logout(sessionToken(request));
-    response.clearCookie(cookieName, sessionCookie(request));
-    response.json({ account: null } satisfies AuthSession);
-  });
-
-  app.get('/api/relationships', (request, response) => {
-    response.json(access.relationships(requireAccount(request)));
-  });
-  app.post('/api/relationships/invite', (request, response) => {
-    const account = requireAccount(request);
-    requireOwner(account);
-    const body = readObject(request.body);
+  route('POST', '/relationships/invite', async ({ request, body: input }) => {
+    const account = await requireAccount(request);
+    access.requireOwner(account);
+    const body = readObject(input);
     const accountId = readText(body.accountId, 80, '請選擇要邀請的對象。');
-    response.json(access.issue(account, accountId, readDays(body.days)));
+    return await access.issue(account, accountId, readDays(body.days));
   });
-  app.post('/api/relationships/accept', (request, response) => {
-    const account = requireAccount(request);
-    const body = readObject(request.body);
+  route('POST', '/relationships/accept', async ({ request, body: input }) => {
+    const account = await requireAccount(request);
+    const body = readObject(input);
     const code = readText(body.code, 20, '請輸入邀請碼。').toUpperCase();
     if (!/^[0-9A-F]{12}$/.test(code)) throw new DemoError(400, '請輸入 12 位英數邀請碼。');
     if (body.notifications !== undefined && typeof body.notifications !== 'boolean') {
       throw new DemoError(400, '請確認是否接收站內通知。');
     }
-    response.json(access.accept(account, code, body.notifications === true));
+    return await access.accept(account, code, body.notifications === true);
   });
-  app.post('/api/relationships/revoke', (request, response) => {
-    const account = requireAccount(request);
-    requireOwner(account);
-    const body = readObject(request.body);
+  route('POST', '/relationships/revoke', async ({ request, body: input }) => {
+    const account = await requireAccount(request);
+    access.requireOwner(account);
+    const body = readObject(input);
     const linkId = readText(body.linkId, 80, '請選擇要撤回的分享授權。');
-    response.json(access.revoke(account, linkId));
+    return await access.revoke(account, linkId);
   });
-  app.post('/api/relationships/notifications', (request, response) => {
-    const account = requireAccount(request);
-    const { enabled } = readObject(request.body);
+  route('POST', '/relationships/notifications', async ({ request, body }) => {
+    const account = await requireAccount(request);
+    const { enabled } = readObject(body);
     if (typeof enabled !== 'boolean') throw new DemoError(400, '請選擇是否接收站內通知。');
-    response.json(access.setNotifications(account, enabled));
+    return await access.setNotifications(account, enabled);
   });
 
-  app.get('/api/demo', (request, response) => {
-    const { owner, link } = requireCase(request);
-    response.json(project(demo.snapshot(), owner, link, reviews));
+  route('GET', '/demo', async ({ request }) => {
+    const { owner, link } = await requireCase(request);
+    return project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
   });
-  app.post('/api/sessions', (request, response) => {
-    const { account, owner, link } = requireCase(request);
-    if (account.role !== 'care' || !link?.scopes.includes('care-workflow')) {
-      throw new DemoError(403, '目前帳號沒有照護工作權限。');
-    }
-    const entries = readSessionDrafts(request.body);
-    response.json(project(demo.recordSessions(entries), owner, link, reviews));
+  route('POST', '/sessions', async ({ request, body }) => {
+    const { account, owner, link } = await requireCase(request);
+    if (account.role !== 'care' || !hasScope(link, 'care-workflow')) throw deniedCareWork();
+    const entries = readSessionDrafts(body);
+    // 交易外的檢查負責快速拒絕；撤回可能插在中間，所以在上鎖的交易裡用 tx 再查一次
+    const updated = await demo.recordSessions(entries, async (tx) => {
+      if (!await access.hasScopeIn(tx, account.id, 'care-workflow')) throw deniedCareWork();
+    });
+    return project(updated, owner, link, await listReviews(db, caseId));
   });
-  app.post('/api/actions', (request, response) => {
-    const { account, owner, link } = requireCase(request);
-    const action = readAction(request.body, account);
-    if (account.role === 'care' && !link?.scopes.includes('care-workflow')) {
-      throw new DemoError(403, '目前帳號沒有照護工作權限。');
-    }
-    const before = demo.snapshot();
-    if (((action.action === 'report' && !before.task) || (action.action === 'help' && !before.help))
-      && !access.activeLink('care')) {
-      throw new DemoError(409, '目前沒有可接收站內通知的居服員，請先完成照護連結。');
-    }
-    const updated = demo.apply(action);
-    if (action.action === 'reset') reviews.length = 0;
-    response.json(project(updated, owner, link, reviews));
+  route('POST', '/actions', async ({ request, body }) => {
+    const { account, owner, link } = await requireCase(request);
+    const action = readAction(body, account);
+    if (account.role === 'care' && !hasScope(link, 'care-workflow')) throw deniedCareWork();
+    // 檢查和寫入在同一個上鎖的交易裡，撤回居服員連結的人不會插在中間
+    const guard: Guard = async (tx, state) => {
+      if (account.role === 'care' && !await access.hasScopeIn(tx, account.id, 'care-workflow')) throw deniedCareWork();
+      if (((action.action === 'report' && !state.task) || (action.action === 'help' && !state.help))
+        && !await access.activeLinkIn(tx, 'care')) {
+        throw new DemoError(409, '目前沒有可接收站內通知的居服員，請先完成照護連結。');
+      }
+    };
+    const updated = await demo.apply(action, guard);
+    return project(updated, owner, link, await listReviews(db, caseId));
   });
-  app.post('/api/verify', (request, response) => {
-    const { account } = requireMedicalVersionAccess(request);
-    response.json(demo.verify(readVerification(request.body, account)));
+  route('POST', '/verify', async ({ request, body }) => {
+    const { account } = await requireMedicalVersionAccess(request);
+    return await demo.verify(readVerification(body, account));
   });
-  app.post('/api/reviews', (request, response) => {
-    const { account, owner, link } = requireMedicalVersionAccess(request);
-    const body = readObject(request.body);
+  route('POST', '/reviews', async ({ request, body: input }) => {
+    const { account, owner, link } = await requireMedicalVersionAccess(request);
+    const body = readObject(input);
     const versionId = readText(body.versionId, 30, '請選擇查閱的紀錄版本。');
     const note = readText(body.note, 500, '請輸入 1 至 500 字的查閱紀錄。');
-    const snapshot = demo.snapshot();
-    if (!snapshot.versions.some((version) => version.id === versionId)) {
-      throw new DemoError(404, '找不到這筆紀錄版本。');
-    }
-    if (!reviews.some((entry) => entry.author.id === account.id && entry.note === note && entry.versionId === versionId)) {
-      reviews.unshift({
+    // 版本存在的檢查、寫入、回應用的資料都在同一個上鎖的交易裡，reset 不會插在中間
+    const { snapshot, reviews } = await demo.withCase(async (tx, state) => {
+      if (!await access.hasScopeIn(tx, account.id, 'version-verify')) throw deniedVersionAccess();
+      if (!state.versions.some(({ view }) => view.id === versionId)) {
+        throw new DemoError(404, '找不到這筆紀錄版本。');
+      }
+      await addReview(tx, caseId, {
         id: randomUUID(),
         versionId,
         author: { id: account.id, name: account.name, organization: account.organization },
         recordedAt: new Date(now()).toISOString(),
         note,
       });
-    }
-    response.json(project(snapshot, owner, link, reviews));
+      return { snapshot: snapshotOf(state), reviews: await listReviews(tx, caseId) };
+    });
+    return project(snapshot, owner, link, reviews);
   });
-  app.post('/api/chat', (request, response) => {
-    const { account, owner, link } = requireCase(request);
+  route('POST', '/chat', async ({ request, body }) => {
+    const { account, owner, link } = await requireCase(request);
     if (account.role !== 'elder' && account.role !== 'family') {
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }
-    const message = readText(readObject(request.body).message, 240, '請輸入 1 至 240 字的訊息。');
-    response.json(chatReply(message, project(demo.snapshot(), owner, link, reviews), owner, link));
+    const message = readText(readObject(body).message, 240, '請輸入 1 至 240 字的訊息。');
+    return chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
   });
 
-  app.use('/api', (_request, response) => response.status(404).json(failure('找不到這個 API。')));
-  if (webRoot) app.use(express.static(webRoot));
-  app.use(handleError);
-  return app;
+  const notFound = () => json(failure('找不到這個 API。'), 404);
+
+  async function respond(request: Request) {
+    const { pathname } = new URL(request.url);
+    if (pathname !== '/api' && !pathname.startsWith('/api/')) return notFound();
+    rejectForeignOrigin(request);
+    const body = await readBody(request);
+    const handler = routes.get(request.method + ' ' + pathname);
+    return handler ? json(await handler({ request, body })) : notFound();
+  }
+
+  return {
+    async handle(request: Request): Promise<Response> {
+      try {
+        return await respond(request);
+      } catch (error) {
+        return handleError(error);
+      }
+    },
+  };
 }
