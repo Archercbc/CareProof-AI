@@ -1,5 +1,7 @@
 # 在 runner 上啟動本機 Supabase（真的 PostgreSQL 與 Auth），自動灌種子，
 # 驗五個身份、跑真資料庫測試與瀏覽器端對端測試。不需要任何 repo secret。
+# 四個 job 各自獨立顯示在 PR 上：typecheck 做型別檢查、test 用 PGlite 跑測試、
+# build 驗證能建置、postgres-e2e 用真資料庫與瀏覽器跑端對端測試。
 name: ci
 
 on:
@@ -15,7 +17,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  typecheck:
+    name: 型別檢查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+  test:
+    name: 測試（PGlite）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test
+
+  build:
+    name: 建置
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+        env:
+          # 只為了建置的佔位值，不是真的金鑰。
+          VITE_SUPABASE_URL: http://127.0.0.1:54321
+          VITE_SUPABASE_PUBLISHABLE_KEY: ci-build-placeholder
+
   postgres-e2e:
+    name: 真資料庫與端對端測試
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
