@@ -4,3 +4,18 @@ dist/
 *.log
 .env
 .env.*
+!.env.example
+backend/.next/
+backend/public/
+backend/next-env.d.ts
+test-results/
+playwright-report/
+
+# jocow
+.jocow/runs/
+.jocow/state/
+.claude/settings.local.json
+.metrics/
+target/coverage/
+.jocow/githooks/
+.data/
