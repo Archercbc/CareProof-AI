@@ -1,7 +1,10 @@
+import { isAuthApiError } from '@supabase/supabase-js';
 import { useState, type FormEvent } from 'react';
 import type { Account, AuthSession } from '../shared/access.js';
 import { Icon } from './icon';
-import { post, problemText } from './client';
+import { problemText, request } from './client';
+import { demoPasswords, emailOf } from './demoAccounts';
+import { requireSupabase, signOutLocal } from './supabase';
 import { roles } from './ui';
 
 export function Wordmark() {
@@ -13,21 +16,28 @@ export function Wordmark() {
   );
 }
 
-// 展示用內建帳號的密碼，點選帳號時一併帶入
-const demoPasswords: Record<string, string> = {
-  elder: 'Elder@CareProof26',
-  family: 'Family@CareProof26',
-  care: 'Care@CareProof26',
-  coach: 'Coach@CareProof26',
-  medical: 'Medical@CareProof26',
-};
+// 用 Supabase 登入，再向後端確認這個人在系統裡的帳號；沒有對應帳號時登出，不留下半個登入狀態
+export async function signInAccount(username: string, password: string): Promise<Account> {
+  const { error } = await requireSupabase().auth.signInWithPassword({ email: emailOf(username), password });
+  if (error) {
+    throw new Error(isAuthApiError(error) && error.code === 'invalid_credentials' ? '帳號或密碼不正確。' : '目前無法完成操作，請再試一次。');
+  }
+  try {
+    const { account } = await request<AuthSession>('/api/auth/session');
+    if (!account) throw new Error('這個帳號尚未開通。');
+    return account;
+  } catch (problem) {
+    await signOutLocal();
+    throw problem;
+  }
+}
 
-export function SignIn({ onSignIn }: { onSignIn: (account: Account) => void }) {
+export function SignIn({ onSignIn, notice = '' }: { onSignIn: (account: Account) => void; notice?: string }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(notice);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -35,8 +45,7 @@ export function SignIn({ onSignIn }: { onSignIn: (account: Account) => void }) {
     setError('');
     setBusy(true);
     try {
-      const { account } = await post<AuthSession>('/api/auth/login', { username: username.trim(), password });
-      if (account) onSignIn(account);
+      onSignIn(await signInAccount(username, password));
     } catch (problem) {
       setError(problemText(problem));
     } finally {
@@ -68,7 +77,7 @@ export function SignIn({ onSignIn }: { onSignIn: (account: Account) => void }) {
           </form>
           <details className="login__account-picker">
             <summary>查詢帳號名稱</summary>
-            <div>{roles.map((role) => <button key={role.value} type="button" onClick={() => { setUsername(role.value); setPassword(demoPasswords[role.value] ?? ''); setError(''); }}><Icon name={role.icon} size={16} />{role.label}<small>{role.value}</small></button>)}</div>
+            <div>{roles.map((role) => <button key={role.value} type="button" onClick={() => { setUsername(role.value); setPassword(demoPasswords[role.value]); setError(''); }}><Icon name={role.icon} size={16} />{role.label}<small>{role.value}</small></button>)}</div>
           </details>
         </section>
       </div>
