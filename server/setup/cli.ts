@@ -26,7 +26,7 @@ async function supabaseStatus(): Promise<string> {
     return (await promisify(execFile)('npx', ['supabase', 'status', '-o', 'env'], { cwd: root })).stdout;
   } catch (error) {
     // 不用 error.message：它含完整指令；只取 stderr
-    throw new Error(statusFailureMessage(error instanceof Error ? Reflect.get(error, 'stderr') : undefined));
+    throw new Error(statusFailureMessage(error instanceof Error ? Reflect.get(error, 'stderr') : undefined), { cause: error });
   }
 }
 
