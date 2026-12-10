@@ -42,12 +42,12 @@ function reportsFor(record: IntakeRecord, snapshot: DemoSnapshot) {
   const minutes = session?.durationMinutes ?? 0;
   switch (record.check) {
     case 'complete': return [
-      `今天騎了 ${minutes} 分鐘，強度剛剛好，心跳都在安全範圍內。`,
+      `今天騎了 ${minutes} 分鐘。已收到的心跳未超過本次設定上限。`,
       `${record.sessionId} 完成 ${minutes}/${session?.targetMinutes ?? minutes} 分鐘，資料完整，可納入趨勢。`,
       `${record.sessionId}：心率覆蓋 100%，平均 ${session?.avgBpm ?? '—'} bpm，來源 ${record.device}。`,
     ];
     case 'gap': return [
-      `運動 ${minutes} 分鐘完成了。第 8–12 分鐘手環沒收到心跳，已交由居服員確認。`,
+      `運動 ${minutes} 分鐘完成了。第 8–12 分鐘沒收到心跳，原因待確認。`,
       `${record.sessionId} 心率缺測 4 分鐘（不補值），已建立待確認；趨勢圖標示此場不完整。`,
       `${record.sessionId}：有效心率 ${minutes - 4}/${minutes} 分鐘，缺測區間 08:00–12:00 保留於原始紀錄。`,
     ];

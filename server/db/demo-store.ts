@@ -12,6 +12,7 @@ export type DemoState = {
   salt: string;
   sourceDigest: string;
   sessions: Session[]; // 新到舊
+  focusSessionId: string | null; // 居服新登錄的場次；沒有時畫面仍用原本的情境場次
   extraIntake: IntakeRecord[]; // 舊到新
   extraAlerts: SafetyAlert[]; // 舊到新
   task: CareTask | null;
@@ -111,8 +112,8 @@ export async function seedDemo(db: Db, caseId: string, createdAt: string, make: 
     await ensureCase(tx, caseId, createdAt);
     const state = make();
     const claimed = await tx.query(
-      'insert into case_state (case_id, salt, source_digest) values ($1, $2, $3) on conflict do nothing returning case_id',
-      [caseId, state.salt, state.sourceDigest],
+      'insert into case_state (case_id, salt, source_digest, focus_session_id) values ($1, $2, $3, $4) on conflict do nothing returning case_id',
+      [caseId, state.salt, state.sourceDigest, state.focusSessionId],
     );
     if (claimed.length === 0) return false;
     await writeRows(tx, caseId, state, emptyBase);
@@ -125,8 +126,8 @@ async function rows(db: Db, table: string, caseId: string) {
 }
 
 export async function loadDemo(db: Db, caseId: string): Promise<Loaded> {
-  const [header] = await db.query<{ salt: string; source_digest: string }>(
-    'select salt, source_digest from case_state where case_id = $1', [caseId]);
+  const [header] = await db.query<{ salt: string; source_digest: string; focus_session_id: string | null }>(
+    'select salt, source_digest, focus_session_id from case_state where case_id = $1', [caseId]);
   if (!header) throw new Error(`找不到個案狀態：${caseId}`);
 
   const sessions = (await rows(db, 'exercise_sessions', caseId)).reverse()
@@ -202,7 +203,7 @@ export async function loadDemo(db: Db, caseId: string): Promise<Loaded> {
   });
 
   const state: DemoState = {
-    salt: header.salt, sourceDigest: header.source_digest,
+    salt: header.salt, sourceDigest: header.source_digest, focusSessionId: header.focus_session_id,
     sessions, extraIntake, extraAlerts, task, help, timeline, agentLog, versions,
   };
   const base: Base = {
@@ -226,6 +227,7 @@ export async function saveDemo(tx: Db, caseId: string, { state, base }: Loaded):
   if (!header || header.salt !== state.salt || header.source_digest !== state.sourceDigest) {
     throw new Error('salt 或 sourceDigest 與載入時不同，拒絕寫回；重設要用 resetDemo');
   }
+  await tx.query('update case_state set focus_session_id = $2 where case_id = $1', [caseId, state.focusSessionId]);
   await writeRows(tx, caseId, state, base);
 }
 
@@ -238,9 +240,9 @@ const activityTables = [
 export async function resetDemo(tx: Db, caseId: string, fresh: DemoState): Promise<void> {
   for (const table of activityTables) await tx.query(`delete from ${table} where case_id = $1`, [caseId]);
   await tx.query(
-    `insert into case_state (case_id, salt, source_digest) values ($1, $2, $3)
-     on conflict (case_id) do update set salt = excluded.salt, source_digest = excluded.source_digest`,
-    [caseId, fresh.salt, fresh.sourceDigest],
+    `insert into case_state (case_id, salt, source_digest, focus_session_id) values ($1, $2, $3, $4)
+     on conflict (case_id) do update set salt = excluded.salt, source_digest = excluded.source_digest, focus_session_id = excluded.focus_session_id`,
+    [caseId, fresh.salt, fresh.sourceDigest, fresh.focusSessionId],
   );
   await writeRows(tx, caseId, fresh, emptyBase);
 }

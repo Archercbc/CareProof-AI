@@ -87,12 +87,40 @@ export function SkeletonPage() {
 }
 
 export const statusLabels: Record<CareStatus, string> = {
-  pending: '等候居服員接手',
-  accepted: '居服員已接手',
-  adjusted: '已協助重戴，等待回訪',
-  followup: '已完成回訪，待結案',
+  pending: '已回報，待接手',
+  accepted: '已接手',
+  adjusted: '已排定回訪',
+  followup: '已回訪，待結案',
   closed: '已結案',
 };
+
+export function gapPhrase(session: Pick<Session, 'durationMinutes' | 'missingMinutes' | 'gap'>) {
+  if (!session.gap) return null;
+  if (session.missingMinutes >= session.durationMinutes) return `這場 ${session.durationMinutes} 分鐘沒收到心跳`;
+  return `第 ${session.gap.fromMinute}–${session.gap.toMinute} 分鐘沒收到心跳`;
+}
+
+export function heartLimitPhrase(session: Pick<Session, 'peakBpm'>, ceiling: number | undefined) {
+  if (session.peakBpm === null) return '這場沒有收到心跳資料。';
+  if (ceiling === undefined) return '已收到心跳，這次沒有設定上限。';
+  if (session.peakBpm > ceiling) return `已收到的心跳有超過本次設定上限 ${ceiling}。`;
+  return `已收到的心跳未超過本次設定上限 ${ceiling}。`;
+}
+
+const plainProgress: Record<CareStatus, string> = {
+  pending: '本人已回報，正在等照護人員接手。',
+  accepted: '照護人員已接手。',
+  adjusted: '已排定回訪，還沒有回訪結果。',
+  followup: '已回訪，等待結案。',
+  closed: '已結案。原本沒收到的心跳仍然保留。',
+};
+
+// 沒有待辦就不說已接手。負責人欄位是空的時候，不顯示人名。
+export function progressSentence(task: { status: CareStatus; owner: string } | null, hasGap: boolean) {
+  if (!task) return hasGap ? '目前尚未有回報。' : '目前沒有待處理的照護事項。';
+  if (task.status === 'accepted' && task.owner) return `${task.owner}已接手。`;
+  return plainProgress[task.status];
+}
 
 export const statusSteps: CareStatus[] = ['pending', 'accepted', 'adjusted', 'followup', 'closed'];
 
@@ -104,7 +132,7 @@ export const shortStatus: Record<CareStatus, string> = {
   closed: '結案',
 };
 
-export type RunAction = (input: ActionRequest) => Promise<void>;
+export type RunAction = (input: ActionRequest) => Promise<boolean>;
 type Tone = 'teal' | 'amber' | 'neutral' | 'red';
 
 export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: Tone }) {

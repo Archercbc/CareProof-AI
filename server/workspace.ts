@@ -39,6 +39,7 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
   return {
     person: snapshot.person,
     scenarioSessionId: snapshot.scenarioSessionId,
+    versionSessionId: snapshot.versionSessionId,
     followUpSessionId: owner || workflow || detail ? snapshot.followUpSessionId : '',
     sessions: visibleSessions,
     plan: snapshot.plan,
@@ -84,7 +85,13 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     };
   }
   if (/進度|照護|回訪|待辦|接手|確認/.test(message)) {
-    return { intent: 'status', reply: snapshot.task ? statusReplies[snapshot.task.status] : '目前沒有待確認的配戴回報。' };
+    if (!snapshot.task) {
+      const current = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
+      if (current?.gap) return { intent: 'status', reply: '有一段心跳沒收到，目前尚未有回報。原因仍待確認。' };
+      return { intent: 'status', reply: '目前沒有待確認的配戴回報。' };
+    }
+    const owner = snapshot.task.owner ? `${snapshot.task.owner}。` : '';
+    return { intent: 'status', reply: statusReplies[snapshot.task.status] + (snapshot.task.status === 'accepted' && owner ? owner : '') };
   }
   if (/手環|配戴|回報|鬆掉|鬆了/.test(message)) {
     return {
