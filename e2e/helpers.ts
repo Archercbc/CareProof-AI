@@ -32,7 +32,7 @@ export async function submitCredentials(page: Page, username: string, password: 
 }
 
 // 側邊欄顯示該帳號的姓名與角色標籤，而且個案資料（需要 token 的 /api/demo）已經載入；
-// 醫療人員在被邀請之前沒有個案，改檢查「等待個案授權」
+// 醫療人員在被邀請之前沒有個案，改檢查未授權畫面。
 export async function expectWorkspace(page: Page, role: Role) {
   const { name, label, home } = people[role];
   const account = page.locator('.sidebar__account');
@@ -40,8 +40,10 @@ export async function expectWorkspace(page: Page, role: Role) {
   await expect(account).toContainText(label);
   await expect(mainNav(page).getByRole('button', { name: home, exact: true })).toBeVisible();
   if (role === 'medical') {
-    // 種子資料裡醫療人員還沒有授權：/api/demo 回 403，工作台顯示「等待個案授權」
-    await expect(page.getByRole('heading', { name: '等待個案授權' })).toBeVisible();
+    const main = page.getByRole('main');
+    await expect(main.getByRole('heading', { name: '尚未授權', exact: true })).toBeVisible();
+    await expect(main.getByRole('button', { name: '輸入邀請碼', exact: true })).toBeVisible();
+    await expect(page.locator('.sidebar__case')).toHaveCount(0);
   } else {
     await expect(page.locator('.sidebar__case')).toContainText('CP-001');
   }
