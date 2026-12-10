@@ -247,7 +247,8 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
   }
 
   async function caseAccess(request: Request, account: Account) {
-    const ids = new URL(request.url).searchParams.getAll('caseId');
+    const url = new URL(request.url);
+    const ids = url.searchParams.getAll('caseId');
     const caseId = ids[0] ?? defaultCaseId;
     const denied = () => new DemoError(403, '目前沒有這位長輩的有效分享授權。');
     if (ids.length > 1 || !caseId || caseId.includes('\u0000')) throw denied();
@@ -255,7 +256,15 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
     if (owner && caseId !== defaultCaseId) throw denied();
     const access = caseId === defaultCaseId ? defaultAccess : await createAccess(db, now, caseId);
     const link = owner ? null : await access.activeLink(account.id);
-    if (!owner && !link) throw denied();
+    if (!owner && !link) {
+      // 選案後授權失效時，只向原接收人說明自己的分享狀態。
+      if (ids.length && url.pathname === '/api/demo') {
+        const previous = (await access.relationships(account)).links[0];
+        if (previous?.status === 'revoked') throw new DemoError(403, '分享已撤回。若要再次查看，請長輩重新邀請。');
+        if (previous?.status === 'expired') throw new DemoError(403, '分享已過期。請長輩重新建立邀請。');
+      }
+      throw denied();
+    }
     return { account, caseId, access, owner, link };
   }
 

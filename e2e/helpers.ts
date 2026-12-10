@@ -38,14 +38,18 @@ export const assignedCases = {
   medical: ['林阿姨', '李爺爺'],
 };
 
+// 專業帳號先載入已授權名單，選案前側欄不應顯示任何個案資料。
 export async function expectWorkspace(page: Page, role: Role) {
   const { name, label, home } = people[role];
   const account = page.locator('.sidebar__account');
   await expect(account).toContainText(name);
   await expect(account).toContainText(label);
   if (role === 'care' || role === 'coach' || role === 'medical') {
-    await expect(page.getByRole('heading', { name: '服務個案' })).toBeVisible();
+    const main = page.getByRole('main');
+    await expect(main.getByRole('heading', { name: '服務個案', exact: true })).toBeVisible();
     await expect(caseList(page).locator('strong')).toHaveText(assignedCases[role]);
+    await expect(main.getByText('輸入照護邀請碼', { exact: true })).toBeVisible();
+    await expect(page.locator('.sidebar__case')).toHaveCount(0);
     return;
   }
   await expect(mainNav(page).getByRole('button', { name: home, exact: true })).toBeVisible();

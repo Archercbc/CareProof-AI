@@ -446,6 +446,8 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   const revoke = await elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id });
   assert.deepEqual(await caseIds(medical), ['CP-003', 'CP-004']);
   assert.equal(revoke.links.find((item) => item.id === link.id)?.status, 'revoked');
+  const denied = await medical.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
+  assert.match(denied.error, /分享已撤回/);
   await medical.request<ApiError>('/demo', undefined, 403);
 });
 
@@ -466,6 +468,8 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   // 所以改斷言 token 仍有效時，授權逾期讀不到個案（/demo 回 403）
   await medical.request<ApiError>('/demo', undefined, 403);
   const renewed = await api.login('medical');
+  const expired = await renewed.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
+  assert.match(expired.error, /分享已過期/);
   await renewed.request<ApiError>('/demo', undefined, 403);
   assert.deepEqual(await caseIds(renewed), ['CP-003', 'CP-004']);
   time += 30 * day;
@@ -744,10 +748,23 @@ test('居服員可登錄新場次，重設後回到原本 13 場', async (t) => 
   const coachView = (await coach.snapshot()).sessions.find((item) => item.id === 'TSX-014');
   assert(coachView);
   assert.equal(coachView.avgBpm, 96);
+  assert.equal(coachView.samples.length, 1);
   assert.equal(coachView.samples[0]?.bpm, 96);
-  assert.ok(coachView.samples.length > 1);
+  assert.match(coachView.source, /人工單點/);
+  const elderView = await elder.snapshot();
+  assert.equal(elderView.scenarioSessionId, 'TSX-014');
+  const gap = { ...draft, time: '11:00', bpm: null };
+  const gapLogged = await care.request<AuthorizedSnapshot>('/sessions', { entries: [gap] });
+  assert.equal(gapLogged.scenarioSessionId, 'TSX-015');
+  const gapIntake = gapLogged.intake.find((item) => item.sessionId === 'TSX-015');
+  assert.equal(gapIntake?.check, 'gap');
+  const gapSession = (await coach.snapshot()).sessions.find((item) => item.id === 'TSX-015');
+  assert(gapSession);
+  assert.equal(gapSession.durationMinutes, 20);
+  assert.equal(gapSession.missingMinutes, 20);
+  assert.equal(gapSession.samples.length, 0);
   await care.request<ApiError>('/sessions', { entries: [draft] }, 409);
-  assert.equal((await care.snapshot()).sessions.length, 14);
+  assert.equal((await care.snapshot()).sessions.length, 15);
   const reset = await elder.action({ role: 'elder', action: 'reset' });
   assert.equal(reset.sessions.length, 13);
   assert.equal(reset.sessions.some((item) => item.date === '2026-12-08'), false);
@@ -763,11 +780,20 @@ test('居服員替陳伯伯登錄的場次，教練只會在陳伯伯的紀錄�
   const care = await api.login('care');
   const coach = await api.login('coach');
   const body = { entries: [loggedDraft] };
+  const before = await coach.request<AuthorizedSnapshot>('/demo?caseId=CP-002');
   await care.request<ApiError>('/sessions?caseId=CP-004', body, 403);
   await care.request<AuthorizedSnapshot>('/sessions?caseId=CP-002', body);
   for (const id of ['CP-001', 'CP-002', 'CP-004']) {
     const view = await coach.request<AuthorizedSnapshot>('/demo?caseId=' + id);
-    assert.equal(view.sessions.some(({ date, time }) => date === loggedDraft.date && time === loggedDraft.time), id === 'CP-002');
+    const logged = view.sessions.find(({ date, time }) => date === loggedDraft.date && time === loggedDraft.time);
+    assert.equal(Boolean(logged), id === 'CP-002');
+    if (logged) {
+      assert.equal(view.scenarioSessionId, logged.id);
+      assert.equal(view.versionSessionId, before.scenarioSessionId);
+      assert.equal(logged.samples.length, 1);
+    } else {
+      assert.equal(view.scenarioSessionId, view.versionSessionId);
+    }
   }
 });
 

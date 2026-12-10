@@ -21,12 +21,18 @@ class UsageError extends Error {}
 
 const required = (name: string, hint: string) => requireVar(process.env, name, hint);
 
+// Windows 的 npx 是 npx.cmd。不用 shell 時 spawn 會 ENOENT，狀態就讀不到。
+function npxRun(): { command: string; shell: boolean } {
+  return process.platform === 'win32' ? { command: 'npx.cmd', shell: true } : { command: 'npx', shell: false };
+}
+
 async function supabaseStatus(): Promise<string> {
+  const npx = npxRun();
   try {
-    return (await promisify(execFile)('npx', ['supabase', 'status', '-o', 'env'], { cwd: root })).stdout;
+    return (await promisify(execFile)(npx.command, ['supabase', 'status', '-o', 'env'], { cwd: root, shell: npx.shell, windowsHide: true })).stdout;
   } catch (error) {
     // 不用 error.message：它含完整指令；只取 stderr
-    throw new Error(statusFailureMessage(error instanceof Error ? Reflect.get(error, 'stderr') : undefined));
+    throw new Error(statusFailureMessage(error instanceof Error ? Reflect.get(error, 'stderr') : undefined), { cause: error });
   }
 }
 
@@ -89,9 +95,9 @@ async function runSeed() {
   console.log(process.env.SEED_PASSWORD ? '密碼是 SEED_PASSWORD 的值。' : '密碼是預設的示範密碼，見 README。');
 }
 
-function runCommand(command: string, args: string[]) {
+function runCommand(command: string, args: string[], shell = false) {
   return new Promise<void>((done, fail) => {
-    const child = spawn(command, args, { cwd: root, stdio: 'inherit' });
+    const child = spawn(command, args, { cwd: root, stdio: 'inherit', shell, windowsHide: true });
     child.on('error', fail);
     child.on('close', (code) => (code === 0 ? done() : fail(new Error(`${command} ${args.join(' ')} 結束碼 ${code}`))));
   });
@@ -101,7 +107,8 @@ async function runReset() {
   // 所有檢查都在動手之前；計畫之後只照著做
   const plan = planReset(process.env, root, process.env.DATABASE_URL ? await supabaseStatus() : '');
   if (plan.kind === 'supabase') {
-    await runCommand('npx', ['supabase', 'db', 'reset']);
+    const npx = npxRun();
+    await runCommand(npx.command, ['supabase', 'db', 'reset'], npx.shell);
   } else {
     rmSync(plan.dir, { recursive: true, force: true });
     console.log('已刪除 PGlite 資料目錄。');

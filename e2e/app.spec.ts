@@ -202,6 +202,7 @@ test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到�
     await medical.bringToFront();
     await medical.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expectWorkspace(medical, 'medical');
+    await expect(medical.getByRole('status').filter({ hasText: '分享已撤回' })).toBeVisible();
   } finally {
     await medical.close();
   }

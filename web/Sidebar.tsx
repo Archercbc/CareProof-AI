@@ -77,7 +77,7 @@ export function Sidebar({ account, page, onSelect, onCases, caseLabel, badges, d
 
       <div className="sidebar__account">
         <Seal role={account.role} />
-        <span><strong>{account.name}</strong><small>{identity.label}{account.organization ? `・${account.organization}` : ''}</small></span>
+        <span><strong>{account.name}</strong><small><span className="sidebar__role">{identity.label}</span>{account.organization ? <span className="sidebar__org">・{account.organization}</span> : null}</small></span>
         <button className="icon-button sidebar__logout" type="button" disabled={busy} aria-label="登出" title="登出" onClick={onSignOut}><Icon name="logout" size={18} /></button>
       </div>
     </aside>

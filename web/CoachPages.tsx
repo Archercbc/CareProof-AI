@@ -151,6 +151,12 @@ export function CoachSessions({ snapshot }: { snapshot: DemoSnapshot }) {
 
 export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
   const ordered = latestFirst(snapshot.sessions).reverse();
+  const [equipment, setEquipment] = useState<Equipment | 'all'>('cycle');
+  const resistances = [...new Set(ordered.filter((item) => equipment === 'all' || item.equipment === equipment).flatMap((item) => item.samples.map((sample) => sample.resistance).filter((value): value is number => value !== null)))].sort((a, b) => a - b);
+  const [resistance, setResistance] = useState<number | 'all'>('all');
+  const pool = ordered.filter((item) => (equipment === 'all' || item.equipment === equipment) && (resistance === 'all' || item.samples.some((sample) => sample.resistance === resistance)));
+  const comparable = equipment !== 'all';
+  const gapCount = pool.filter((item) => item.missingMinutes > 0).length;
   const weeks = [...new Set(ordered.map((item) => weekStart(item.date)))];
   const weekly = weeks.map((start) => {
     const end = ordered.filter((item) => weekStart(item.date) === start).at(-1)!.date;
@@ -160,11 +166,32 @@ export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
   });
   const targetDose = (snapshot.plan?.weeklySessions ?? 4) * (snapshot.plan?.minutesPerSession ?? 20) * (snapshot.plan?.metsLow ?? 2.5);
   const maxDose = Math.max(targetDose, ...weekly.map((week) => week.dose));
-  const cycle = ordered.filter((item) => item.equipment === 'cycle' && item.conditions.endsWith('阻力 2'));
   const strength = ordered.filter((item) => item.equipment === 'strength');
 
   return (
     <div className="dashboard-stack">
+      <section className="card">
+        <CardTitle title="先看能不能比較" detail="同一器材、同一阻力才放在一起。心率缺測不拿掉其他數列。" icon="coach" />
+        <div className="section-actions">
+          <label className="filter-control">器材
+            <select value={equipment} onChange={(event) => { setEquipment(event.target.value as Equipment | 'all'); setResistance('all'); }}>
+              <option value="all">全部器材</option>
+              <option value="cycle">坐姿騎乘</option>
+              <option value="arm">手搖機</option>
+              <option value="strength">數位重訓</option>
+            </select>
+          </label>
+          <label className="filter-control">阻力
+            <select value={String(resistance)} onChange={(event) => setResistance(event.target.value === 'all' ? 'all' : Number(event.target.value))}>
+              <option value="all">全部阻力</option>
+              {resistances.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="status-message">{comparable
+          ? `目前 ${pool.length} 場可以放在一起看。其中 ${gapCount} 場心率缺測，那些場次的心率不畫進比較，功率與其他仍有的數字保留。`
+          : '選了全部器材。不同器材不適合直接比較，請先選一種器材再看下面的圖。'}</p>
+      </section>
       <section className="card">
         <CardTitle title="每週運動劑量" detail="強度 × 時間（METs·分鐘），虛線為安排的最低劑量" icon="flame" />
         <div className="dose-chart">
@@ -182,17 +209,17 @@ export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
         </div>
       </section>
 
-      <div className="trend-grid trend-grid--three">
+      {comparable && <div className="trend-grid trend-grid--three">
         <TrendChart title="同條件平均功率" unit="W" color="#b07a3e"
-          points={cycle.map((item) => ({ label: compactDate(item.date), value: item.avgWatts }))}
-          note="騎乘・阻力 2 的場次。" />
+          points={pool.map((item) => ({ label: compactDate(item.date), value: item.avgWatts }))}
+          note="功率仍使用有資料的場次，不因心率缺測整場拿掉。" />
         <TrendChart title="同條件平均心率" unit="bpm" color="#a4462f"
-          points={cycle.map((item) => ({ label: compactDate(item.date), value: item.avgBpm, excluded: item.missingMinutes > 0 }))}
-          note="空心點為心率缺測場次，不納入比較。同功率下心率變化供教練判讀。" />
+          points={pool.map((item) => ({ label: compactDate(item.date), value: item.avgBpm, excluded: item.missingMinutes > 0 }))}
+          note="空心點是心率缺測，不納入心率比較。" />
         <TrendChart title="腿部推蹬（離心）" unit="kg" color="#5b6f8f"
           points={strength.map((item) => ({ label: compactDate(item.date), value: item.strength.find((set) => set.exercise === '腿部推蹬')?.eccentricKg ?? null }))}
           note="數位重訓機記錄的收回重量。" />
-      </div>
+      </div>}
 
       <section className="card">
         <CardTitle title="場次總表" detail="依日期排列，可比較頻率、強度與資料完整度" icon="calendar" />

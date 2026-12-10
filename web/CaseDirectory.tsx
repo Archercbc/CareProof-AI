@@ -7,13 +7,14 @@ import { Icon } from './icon';
 import { Sidebar } from './Sidebar';
 import { SkeletonPage } from './ui';
 
-export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, onOpen }: WorkspaceProps & {
+export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, onOpen, accessNotice }: WorkspaceProps & {
   onOpen: (id: string) => void;
+  accessNotice: string;
 }) {
   const [cases, setCases] = useState<CaseSummary[]>();
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(accessNotice);
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const main = useRef<HTMLElement>(null);
@@ -41,7 +42,7 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnau
     document.addEventListener('visibilitychange', whenVisible);
     window.addEventListener('focus', whenVisible);
     return () => {
-      ++sequence.current;
+      sequence.current += 1;
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', whenVisible);
       window.removeEventListener('focus', whenVisible);
@@ -84,9 +85,12 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnau
         onSwitch={onSwitch} onSignOut={() => void signOut()} busy={busy} />
       <main id="workspace" className="suite-main" ref={main} tabIndex={-1}>
         <header className="suite-heading"><div><h1>服務個案</h1><p>選擇已授權的長輩，查看照護紀錄。</p></div></header>
+        {notice && <p className="form-notice" role="status">{notice}</p>}
         {loadError ? <div className="card empty-state"><p role="alert">{loadError}</p>
           <button className="button button--outline" type="button" onClick={() => void refresh()}>重新載入</button></div>
-          : !cases ? <SkeletonPage /> : cases.length === 0 ? <p className="card empty-state">目前沒有可查看的個案。</p> : (
+          : !cases ? <SkeletonPage /> : cases.length === 0 ? (
+            <section className="card empty-state"><h2>尚未授權</h2><p>有長輩的邀請碼時，請在下方輸入。</p></section>
+          ) : (
             <ul className="case-list" aria-label="已授權的長輩">
               {cases.map((person) => <li key={person.id}>
                 <button className="card case-list__person" type="button" onClick={() => onOpen(person.id)}>
@@ -101,7 +105,6 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnau
           <AcceptCareInvite busy={busy} onAccept={accept} />
         </details>
         {actionError && <p className="form-error" role="alert">{actionError}</p>}
-        {notice && <p className="form-notice" role="status">{notice}</p>}
       </main>
     </div>
   );
