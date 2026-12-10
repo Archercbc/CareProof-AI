@@ -1,23 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { Baseline, CareTask, DemoSnapshot, Session } from '../shared/demo.js';
+import type { Baseline, DemoSnapshot, Session } from '../shared/demo.js';
 import { MetricLanes, WeekBars, ZoneBar } from './charts';
 import { Icon, type IconName } from './icon';
 import {
   compactDate, equipmentInfo, kcal, latestFirst, metsPlain, previousWeek, weekday, weeklyActivity, weekSummary, zoneMinutes,
 } from './sessionAnalytics';
-import { Badge, CardTitle, CountUp, displayTime, Ring, statusLabels, Term, type RunAction } from './ui';
-
-const reportNote = '手環好像鬆了';
-
-const familyStatus: Record<CareTask['status'], string> = {
-  pending: '配戴情形已登記，正等照護人員接手。',
-  accepted: '照護人員已接手，會協助確認手環配戴。',
-  adjusted: '照護人員已協助重新配戴，下一場運動後會再確認。',
-  followup: '照護人員已完成回訪，等候確認結案。',
-  closed: '照護人員已完成配戴協助及回訪。',
-};
-
-const metsExplain = 'METs 是「運動強度的估計值」：1 代表坐著休息，3 大約是平地散步，4 大約是快走。';
+import { Badge, CardTitle, CountUp, displayTime, gapPhrase, heartLimitPhrase, progressSentence, Ring, statusLabels, type RunAction } from './ui';
 
 // 只看到「今天」為止的紀錄，避免出現示範日之後的場次
 function upTo(sessions: Session[], date: string) {
@@ -38,50 +26,18 @@ function SessionLine({ session }: { session: Session }) {
   );
 }
 
-type Slide = { icon: IconName; big: string; small: string; tone: string };
-
-// 今日回顧：類似短影音的自動播放卡片，四張說完今天
-function StoryReel({ slides }: { slides: Slide[] }) {
-  const [index, setIndex] = useState(0);
-  const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setTimeout(() => setIndex((value) => (value + 1) % slides.length), 4200);
-    return () => window.clearTimeout(timer);
-  }, [index, playing, slides.length]);
-  const slide = slides[index];
-  return (
-    <section className="story card" aria-roledescription="輪播" aria-label="今日回顧">
-      <div className="story__bars" aria-hidden="true">
-        {slides.map((item, position) => (
-          <span key={item.big} className="story__bar">
-            <i key={`${index}-${playing}`} className={position < index ? 'story__fill story__fill--done' : position === index ? `story__fill${playing ? ' story__fill--run' : ' story__fill--hold'}` : 'story__fill'} />
-          </span>
-        ))}
-      </div>
-      <div key={index} className={`story__slide story__slide--${slide.tone}`} aria-live="polite">
-        <span className="story__icon"><Icon name={slide.icon} size={34} /></span>
-        <p className="story__big">{slide.big}</p>
-        <p className="story__small">{slide.small}</p>
-      </div>
-      <div className="story__controls">
-        <small>今日回顧・{index + 1} / {slides.length}</small>
-        <button type="button" className="icon-button" aria-label="上一張" onClick={() => setIndex((index - 1 + slides.length) % slides.length)}><Icon name="chevron" size={18} /></button>
-        <button type="button" className="icon-button" aria-label={playing ? '暫停' : '播放'} onClick={() => setPlaying(!playing)}><Icon name={playing ? 'clock' : 'play'} size={18} /></button>
-        <button type="button" className="icon-button" aria-label="下一張" onClick={() => setIndex((index + 1) % slides.length)}><Icon name="chevron" size={18} /></button>
-      </div>
-    </section>
-  );
-}
-
-export function ElderToday({ snapshot, session, runAction, busy }: {
+export function ElderToday({ snapshot, session, runAction, busy, openReport, onOpenBasis, onOpened }: {
   snapshot: DemoSnapshot;
   session: Session;
   runAction: RunAction;
   busy: boolean;
+  openReport?: boolean;
+  onOpenBasis?: () => void;
+  onOpened?: () => void;
 }) {
-  const [confirmReport, setConfirmReport] = useState(false);
-  const [note, setNote] = useState(reportNote);
+  const [showReport, setShowReport] = useState(false);
+  const [note, setNote] = useState('');
+  const [phase, setPhase] = useState<'idle' | 'sending' | 'failed'>('idle');
   const { plan } = snapshot;
   const sessions = upTo(snapshot.sessions, session.date);
   const percent = Math.round(100 * session.durationMinutes / session.targetMinutes);
@@ -90,48 +46,77 @@ export function ElderToday({ snapshot, session, runAction, busy }: {
   const calories = kcal(session, snapshot.baselines.at(-1)?.weightKg);
   const info = equipmentInfo[session.equipment];
   const ceiling = plan?.bpmCeiling;
-  const safe = ceiling !== undefined && session.peakBpm !== null && session.peakBpm <= ceiling;
-  const nextText = `明天 ${session.time} ${info.label} ${plan?.minutesPerSession ?? session.targetMinutes} 分鐘`;
+  const verb = session.equipment === 'cycle' ? '騎' : session.equipment === 'arm' ? '搖' : '練';
+  const gapText = gapPhrase(session);
+  const heartText = heartLimitPhrase(session, ceiling);
+  const nextMinutes = plan?.minutesPerSession ?? session.targetMinutes;
+  const over = ceiling !== undefined && session.peakBpm !== null && session.peakBpm > ceiling;
 
-  const slides: Slide[] = [
-    { icon: info.icon, big: `今天${info.label === '騎乘訓練台' ? '騎' : '動'}了 ${session.durationMinutes} 分鐘`, small: `目標 ${session.targetMinutes} 分鐘，完成 ${percent}%`, tone: 'teal' },
-    { icon: 'gauge', big: `強度${metsPlain(session.avgMets)}`, small: `${zones.target} 分鐘在剛剛好的範圍，約消耗 ${calories} 大卡`, tone: 'amber' },
-    session.gap
-      ? { icon: 'heart', big: `第 ${session.gap.fromMinute}–${session.gap.toMinute} 分鐘沒收到心跳`, small: '原因還不確定，可以告訴照護人員當時的情形', tone: 'paper' }
-      : { icon: 'heart', big: '心跳都在安全範圍內', small: `最高 ${session.peakBpm ?? '—'}，上限 ${ceiling ?? '—'}`, tone: 'paper' },
-    { icon: 'calendar', big: `這週完成 ${week.count} / ${week.targetSessions} 次`, small: `下一次：${nextText}`, tone: 'indigo' },
-  ];
+  useEffect(() => {
+    if (!openReport) return;
+    setShowReport(true);
+    onOpened?.();
+  }, [openReport, onOpened]);
 
-  function submitReport(event: FormEvent<HTMLFormElement>) {
+  async function submitReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (note.trim()) void runAction({ role: 'elder', action: 'report', note: note.trim() });
+    const text = note.trim();
+    if (!text || phase === 'sending') return;
+    setPhase('sending');
+    const ok = await runAction({ role: 'elder', action: 'report', note: text });
+    setPhase(ok ? 'idle' : 'failed');
   }
 
   return (
     <div className="dashboard-stack">
-      <section className="elder-hero">
-        <div className="elder-hero__text">
-          <span className="session-date"><Icon name="calendar" size={17} />{displayTime(session.date)}（{weekday(session.date)}）{session.time}</span>
-          <h1>{snapshot.person.name}，<br />今天這場運動完成了</h1>
-          <p className="elder-hero__sub"><Icon name={info.icon} size={18} />{info.label}・強度{metsPlain(session.avgMets)}</p>
-          <dl className="big-facts">
-            <div><dt>運動時間</dt><dd><CountUp value={session.durationMinutes} /><span>分鐘</span></dd></div>
-            <div><dt>大約消耗</dt><dd><CountUp value={calories} /><span>大卡</span></dd></div>
-            <div><dt><Term explain={metsExplain}>運動強度</Term></dt><dd><CountUp value={session.avgMets} decimals={1} /><span>METs</span></dd></div>
-          </dl>
+      <section className="elder-focus">
+        <div className="elder-focus__main">
+          <span className="session-date"><Icon name="calendar" size={17} />{displayTime(session.date)}（{weekday(session.date)}）{session.time}・{session.id}</span>
+          <h1>這場{verb}了 {session.durationMinutes} 分鐘</h1>
+          <p className={gapText ? 'elder-focus__gap' : 'elder-focus__heart'}>{gapText ? `${gapText}，原因待確認。` : heartText}</p>
+          {gapText && <p className="elder-focus__heart">{heartText}</p>}
+          {snapshot.task ? (
+            <div className="elder-focus__progress" role="status">
+              <span className="stamp">本人已回報</span>
+              {snapshot.task.status !== 'pending' && <span className="stamp stamp--teal">居服已接手</span>}
+              <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>
+              <p>{progressSentence(snapshot.task, Boolean(session.gap))}</p>
+              {snapshot.task.report && <p className="elder-focus__quote">「{snapshot.task.report}」</p>}
+              {snapshot.task.owner && <small>負責人 {snapshot.task.owner}{snapshot.task.due ? `・期限 ${displayTime(snapshot.task.due)}` : ''}</small>}
+            </div>
+          ) : (
+            <>
+              <div className="elder-focus__actions">
+                <button className="button button--primary" type="button" aria-expanded={showReport} aria-controls="wear-report" onClick={() => setShowReport(true)}>
+                  <Icon name="chat" size={18} />補充當時情形
+                </button>
+                {onOpenBasis && gapText && <button type="button" className="text-button" onClick={onOpenBasis}>查看處理依據</button>}
+              </div>
+              {showReport && (
+                <form className="message-panel report-confirmation" id="wear-report" onSubmit={(event) => void submitReport(event)}>
+                  <label className="filter-control">當時的情形
+                    <textarea rows={2} maxLength={120} value={note} placeholder="手環好像鬆了" onChange={(event) => setNote(event.target.value)} />
+                  </label>
+                  {phase === 'sending' && <p role="status">正在送出，請稍候。</p>}
+                  {phase === 'failed' && <p className="form-error" role="alert">沒有送出。剛才寫的內容還在，可以再試一次。</p>}
+                  <button className="button button--primary" type="submit" disabled={busy || phase === 'sending' || !note.trim()}>
+                    {phase === 'sending' ? '送出中' : '送出本人回報'}
+                  </button>
+                </form>
+              )}
+            </>
+          )}
         </div>
-        <div className="elder-hero__ring">
-          <Ring percent={percent} size={176} stroke={14}>
-            <strong><CountUp value={percent} />%</strong>
-            <small>{session.durationMinutes} / {session.targetMinutes} 分鐘</small>
+        <div className="elder-focus__aside">
+          <Ring percent={percent} size={116} stroke={8}>
+            <strong>{percent > 100 ? '100%+' : `${percent}%`}</strong>
+            <small>{session.durationMinutes}／{session.targetMinutes} 分鐘</small>
           </Ring>
-          <img className="elder-hero__art" src="/care-home.webp" alt="" fetchPriority="high" />
+          <img className="elder-focus__art" src="/care-home.webp" alt="" />
         </div>
       </section>
 
       <div className="dashboard-grid dashboard-grid--elder">
-        <StoryReel slides={slides} />
-
         <section className="card help-card">
           <CardTitle title="身體不舒服時" icon="help" />
           <p className="status-message">運動中如果胸悶、頭暈或很喘，<strong>請先停下來休息</strong>，再按下面的按鈕，照護人員會收到通知。</p>
@@ -151,7 +136,7 @@ export function ElderToday({ snapshot, session, runAction, busy }: {
         <section className="card">
           <CardTitle title="運動強度" detail="依醫療團隊安排的範圍分成三區" icon="gauge" />
           <ZoneBar zones={zones} low={plan?.metsLow ?? 2.5} high={plan?.metsHigh ?? 4} />
-          <p className="status-message">今天有 <strong>{zones.target} 分鐘</strong>在剛剛好的強度，{zones.hard ? `有 ${zones.hard} 分鐘偏累，下次可以放慢一點。` : '沒有過度用力。'}</p>
+          <p className="status-message">今天有 <strong>{zones.target} 分鐘</strong>在剛剛好的強度，約消耗 {calories} 大卡。{zones.hard ? `有 ${zones.hard} 分鐘偏累，下次可以放慢一點。` : '沒有過度用力。'}</p>
         </section>
 
         <section className="card">
@@ -159,7 +144,7 @@ export function ElderToday({ snapshot, session, runAction, busy }: {
           <dl className="mini-facts">
             <div><dt>平均</dt><dd>{session.avgBpm ?? '—'}<small>下/分</small></dd></div>
             <div><dt>最高</dt><dd>{session.peakBpm ?? '—'}<small>下/分</small></dd></div>
-            <div><dt>結果</dt><dd className={safe ? 'ok' : 'warn'}>{safe ? '在範圍內' : '請留意'}</dd></div>
+            <div><dt>結果</dt><dd className={over ? 'warn' : 'ok'}>{heartText}</dd></div>
           </dl>
           {session.gap && (
             <div className="callout callout--amber">
@@ -169,13 +154,24 @@ export function ElderToday({ snapshot, session, runAction, busy }: {
           )}
         </section>
 
+        <section className="card next-card">
+          <CardTitle title="下次運動" detail="沿用目前的運動安排" icon="calendar" />
+          <p className="next-card__main">{info.label} {nextMinutes} 分鐘</p>
+          <div className="week-dots" aria-label={`本週完成 ${week.count} 次，安排 ${week.targetSessions} 次`}>
+            {Array.from({ length: week.targetSessions }, (_, position) => (
+              <span key={position} aria-hidden="true" className={position < week.count ? 'week-dots__dot week-dots__dot--done' : 'week-dots__dot'}>{position < week.count ? <Icon name="check" size={14} /> : position + 1}</span>
+            ))}
+            <small>本週 {week.count} / {week.targetSessions} 次・{week.minutes} 分鐘</small>
+          </div>
+        </section>
+
         <section className="card card--span">
           <CardTitle title="這場運動的過程" detail="手指滑過圖表，可以看每一分鐘的心跳與踩踏速度" icon="pulse" />
           <MetricLanes session={session} lanes={['bpm', 'rpm']} ceiling={ceiling} laneHeight={84} />
         </section>
 
         {session.before && session.after && (
-          <section className="card">
+          <section className="card card--span">
             <CardTitle title="運動前後的血壓" detail="居家血壓計量測" icon="drop" />
             <div className="before-after">
               <div><small>運動前</small><strong>{session.before.systolic}/{session.before.diastolic}</strong><span>心跳 {session.before.bpm}</span></div>
@@ -186,41 +182,6 @@ export function ElderToday({ snapshot, session, runAction, busy }: {
           </section>
         )}
 
-        <section className="card next-card">
-          <CardTitle title="下一步" icon="arrow" />
-          <p className="next-card__main">{nextText}</p>
-          <div className="week-dots" aria-label={`本週完成 ${week.count} 次，安排 ${week.targetSessions} 次`}>
-            {Array.from({ length: week.targetSessions }, (_, position) => (
-              <span key={position} className={position < week.count ? 'week-dots__dot week-dots__dot--done' : 'week-dots__dot'}>{position < week.count ? <Icon name="check" size={14} /> : position + 1}</span>
-            ))}
-            <small>本週 {week.count} / {week.targetSessions} 次・{week.minutes} 分鐘</small>
-          </div>
-        </section>
-
-        <section className="card daily-followup">
-          <div className="section-header">
-            <CardTitle title="手環配戴情形" icon="care" />
-            {snapshot.task && <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>}
-          </div>
-          {snapshot.task ? <p className="status-message" role="status">{familyStatus[snapshot.task.status]}</p> : <>
-            <p className="status-message">{session.gap
-              ? `運動第 ${session.gap.fromMinute} 到 ${session.gap.toMinute} 分鐘沒收到心跳紀錄。你可以把當時的情形告訴照護人員。`
-              : '這場運動的心跳紀錄完整。需要時，可以回報手環配戴情形。'}</p>
-            <div className="section-actions">
-              <button className="button button--primary" type="button" aria-expanded={confirmReport} aria-controls="wear-report" onClick={() => setConfirmReport((value) => !value)}>
-                <Icon name="chat" size={18} />回報配戴情形
-              </button>
-            </div>
-            {confirmReport && (
-              <form className="message-panel report-confirmation" id="wear-report" onSubmit={submitReport}>
-                <label className="filter-control">當時的配戴情形
-                  <textarea autoFocus rows={2} maxLength={120} value={note} onChange={(event) => setNote(event.target.value)} />
-                </label>
-                <button className="button button--primary" type="submit" disabled={busy || !note.trim()}>送出本人回報</button>
-              </form>
-            )}
-          </>}
-        </section>
       </div>
     </div>
   );
@@ -281,6 +242,9 @@ export function ElderHistory({ snapshot }: { snapshot: DemoSnapshot }) {
               <div><dt>自覺費力</dt><dd>{item.rpe}<small>/10</small></dd></div>
             </dl>
             {item.samples.length > 0 && <MetricLanes session={item} lanes={['bpm']} ceiling={snapshot.plan?.bpmCeiling} laneHeight={64} />}
+            {item.id === snapshot.scenarioSessionId && (item.gap || snapshot.task) && (
+              <p className="status-message">{gapPhrase(item) ? `${gapPhrase(item)}，原因待確認。` : ''}{progressSentence(snapshot.task, Boolean(item.gap))}</p>
+            )}
             {item.stoppedEarly && <div className="callout callout--error"><Icon name="stop" size={18} /><p>這場在第 {item.durationMinutes} 分鐘依安全提示停下來，照護人員已關心過。</p></div>}
           </article>
         )) : <p className="status-message">休息也是運動計畫的一部分。</p>}
@@ -366,7 +330,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
   const latest = latestFirst(sessions)[0];
   const attention = [
     ...snapshot.alerts.map((alert) => ({ id: alert.id, tone: alert.level === 'stop' ? 'red' : 'amber', title: `${compactDate(alert.time.slice(0, 10))} ${alert.title}`, text: alert.resolution })),
-    ...(session.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(session.date)} 有一段心跳沒記到`, text: snapshot.task ? familyStatus[snapshot.task.status] : '這段沒有心率資料，原因尚未確認，已交由照護人員留意。' }] : []),
+    ...(session.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(session.date)} ${session.id} ${gapPhrase(session)}`, text: `原因待確認。${progressSentence(snapshot.task, true)}` }] : []),
   ];
 
   return (
@@ -388,7 +352,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
 
       <div className="dashboard-grid dashboard-grid--daily">
         <section className="card">
-          <CardTitle title="需要留意的事" detail="已由照護團隊處理或追蹤中" icon="alert" />
+          <CardTitle title="需要留意的事" detail="缺測和照護進度分開看" icon="alert" />
           {attention.length ? (
             <ul className="attention-list">
               {attention.map((item) => (
@@ -405,7 +369,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
             <CardTitle title="照護進度" icon="care" />
             {snapshot.task && <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>}
           </div>
-          <p className="status-message">{snapshot.task ? familyStatus[snapshot.task.status] : '目前沒有待處理的照護事項。'}</p>
+          <p className="status-message">{progressSentence(snapshot.task, Boolean(session.gap))}</p>
           <div className="family-help">
             <Icon name="help" size={18} />
             <span>{!notifications ? '你目前未開啟求助通知。' : snapshot.help
@@ -446,7 +410,7 @@ export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
     <article className="letter card">
       <header className="letter__head">
         <div>
-          <p className="eyebrow">運動週報・{compactDate(week.start)} – {compactDate(today)}</p>
+          <p className="eyebrow">運動週報・{displayTime(week.start)} – {displayTime(today)}</p>
           <h2>{name}這一週</h2>
         </div>
         <button type="button" className="button button--outline" onClick={() => window.print()}><Icon name="download" size={17} />列印 / 存成 PDF</button>
@@ -461,12 +425,12 @@ export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
         <section>
           <h3>資料說明</h3>
           <p>{gaps.length
-            ? `${gaps.map((item) => compactDate(item.date)).join('、')} 有一段心跳沒有記到。運動時間照常計算，空白處不補數字；原因尚未確認，已交由照護人員確認。`
-            : '這週的心跳紀錄完整。'}</p>
+            ? `${gaps.map((item) => `${displayTime(item.date)} ${item.id} ${gapPhrase(item)}`).join('、')}。運動時間照常計算，空白處不補數字，原因尚未確認。${progressSentence(snapshot.task, true)}`
+            : '這週沒有標成心跳缺測的場次。'}</p>
         </section>
         <section>
           <h3>照護進度</h3>
-          <p>{snapshot.task ? familyStatus[snapshot.task.status] : '這週沒有需要照護人員處理的事項。'}</p>
+          <p>{progressSentence(snapshot.task, gaps.length > 0)}</p>
           {snapshot.alerts.length > 0 && <p>近期提醒：{snapshot.alerts.map((alert) => `${alert.title}（${alert.resolution}）`).join('；')}</p>}
         </section>
         <section className="letter__tip">

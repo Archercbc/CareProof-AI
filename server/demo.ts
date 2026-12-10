@@ -387,44 +387,25 @@ function sessionKey(item: { date: string; time: string; equipment: Equipment }) 
   return `${item.date}|${item.time}|${item.equipment}`;
 }
 
-// 登錄值拉成平坦的逐分鐘取樣，讓既有圖表畫得出來；沒填心率就整場留空
+// 人工只填一個心率時，保留那一個點；不把它複製成整場逐分鐘設備取樣
 function loggedSession(draft: SessionDraft, sequence: number): Session {
   const { equipment, durationMinutes, resistance, rpm, bpm, rpe } = draft;
   const missing = bpm === null;
-  const samples: Sample[] = Array.from({ length: durationMinutes + 1 }, (_, minute) => {
-    if (equipment === 'strength') {
-      const kg = draft.strength?.concentricKg ?? resistance;
-      const working = minute > 0 && minute < durationMinutes;
-      const watts = working ? Math.round(28 + kg * 0.6) : 0;
-      return {
-        minute,
-        bpm,
-        rpm: null,
-        watts,
-        resistance: kg,
-        mets: working ? 3.1 : 1.8,
-        spo2: null,
-      };
-    }
-    const cadence = rpm ?? 0;
-    const watts = Math.round(cadence * resistance * (equipment === 'arm' ? 0.22 : 0.3));
-    return {
-      minute,
-      bpm,
-      rpm: cadence,
-      watts,
-      resistance,
-      mets: round1(metsFromWatts(equipment, watts)),
-      spo2: null,
-    };
-  });
-  const active = samples.slice(0, -1);
-  const bpms = samples.map((sample) => sample.bpm);
-  const presentBpm = bpms.filter((value): value is number => value !== null);
-  const avgBpm = average(bpms);
-  const avgRpm = average(samples.map((sample) => sample.rpm));
-  const avgWatts = average(active.map((sample) => sample.watts));
-  const label = equipment === 'arm' ? '手搖機' : '坐姿騎乘';
+  const kg = draft.strength?.concentricKg ?? resistance;
+  const watts = equipment === 'strength'
+    ? Math.round(28 + kg * 0.6)
+    : Math.round((rpm ?? 0) * resistance * (equipment === 'arm' ? 0.22 : 0.3));
+  const mets = equipment === 'strength' ? 3.1 : round1(metsFromWatts(equipment, watts));
+  const sample: Sample = {
+    minute: 0,
+    bpm,
+    rpm: equipment === 'strength' ? null : rpm,
+    watts,
+    resistance: equipment === 'strength' ? kg : resistance,
+    mets,
+    spo2: null,
+  };
+  const label = equipment === 'arm' ? '手搖機' : equipment === 'strength' ? '數位重訓' : '坐姿騎乘';
   return {
     id: `TSX-${String(sequence).padStart(3, '0')}`,
     date: draft.date,
@@ -434,15 +415,18 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
     targetMinutes: plan.minutesPerSession,
     missingMinutes: missing ? durationMinutes : 0,
     gap: missing ? { fromMinute: 0, toMinute: durationMinutes } : null,
-    samples,
-    source: `居服員登錄・${devices[equipment]}`,
-    conditions: equipment === 'strength' ? '數位重訓・向心離心模式' : `${label}・阻力 ${resistance}`,
-    avgBpm: avgBpm === null ? null : Math.round(avgBpm),
-    peakBpm: presentBpm.length ? Math.max(...presentBpm) : null,
-    avgRpm: avgRpm === null ? null : Math.round(avgRpm),
-    avgWatts: avgWatts === null ? null : Math.round(avgWatts),
-    avgMets: round1(average(active.map((sample) => sample.mets)) ?? 1),
-    workKj: round1(active.reduce((sum, sample) => sum + (sample.watts ?? 0) * 60, 0) / 1000),
+    // 缺測不補點；有填心率也只留人工的那一個點
+    samples: missing ? [] : [sample],
+    source: missing ? `居服員登錄・${label}・心率缺測` : `居服員登錄・${label}・人工單點`,
+    conditions: missing
+      ? '沒有逐分鐘設備取樣。心率未填，不補值。踏頻與阻力若有填，功率與強度只是估算。'
+      : '心率只有登錄的一個數值。功率與強度依阻力、踏頻估算，不是設備逐分鐘取樣。',
+    avgBpm: bpm,
+    peakBpm: bpm,
+    avgRpm: equipment === 'strength' ? null : rpm,
+    avgWatts: watts,
+    avgMets: mets,
+    workKj: missing ? 0 : round1(watts * 60 / 1000),
     rpe,
     before: null,
     after: null,
@@ -474,6 +458,7 @@ export function initialState(): DemoState {
     salt,
     sourceDigest,
     sessions: [...sessions],
+    focusSessionId: null,
     extraIntake: [],
     extraAlerts: [],
     task: null,
@@ -513,7 +498,8 @@ export type Demo = {
 export function snapshot(state: Readonly<DemoState>): DemoSnapshot {
   return {
     person: { name: elder, age: 77, id: 'CP-001', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
-    scenarioSessionId: scenario.id,
+    scenarioSessionId: state.focusSessionId ?? scenario.id,
+    versionSessionId: scenario.id,
     followUpSessionId: nextSession.id,
     sessions: state.sessions,
     plan,
@@ -628,9 +614,11 @@ function recordSessions(state: DemoState, entries: SessionDraft[]) {
       receivedAt,
       device: session.source,
       sessionId: session.id,
-      check: 'complete',
-      handling: entry.bpm === null ? '居服員登錄，未填心率，整場標為缺測，不補值' : '居服員登錄，通過檢查',
-      display: '納入三類報表與趨勢比較',
+      check: entry.bpm === null ? 'gap' : 'complete',
+      handling: entry.bpm === null
+        ? '未填心率，整場標為缺測，不補值，不標成資料完整'
+        : '只收到一個心率數值，列為人工單點，不展開成逐分鐘取樣',
+      display: '三類報表使用同一場次編號、運動分鐘與缺測狀態',
     });
     if (entry.bpm !== null && entry.bpm > plan.bpmCeiling) {
       newAlerts.push({
@@ -647,6 +635,7 @@ function recordSessions(state: DemoState, entries: SessionDraft[]) {
     }
   }
   state.sessions = [...created, ...state.sessions];
+  state.focusSessionId = created.at(-1)?.id ?? state.focusSessionId;
   state.extraIntake.push(...newIntake);
   state.extraAlerts.push(...newAlerts);
   return snapshot(state);

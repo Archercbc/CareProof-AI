@@ -92,12 +92,6 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
             <line y2="7" stroke="#e6c48e" strokeWidth="2" />
           </pattern>
         </defs>
-        {gap && (
-          <g>
-            <rect x={x(gap.fromMinute)} y={0} width={x(gap.toMinute) - x(gap.fromMinute)} height={height - 22} fill={`url(#${id}-gap)`} opacity=".9" />
-            <text x={x((gap.fromMinute + gap.toMinute) / 2)} y={11} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#885312">手環缺測</text>
-          </g>
-        )}
         {visible.map((key, index) => {
           const top = index * (laneHeight + gapBetween) + 14;
           const bottom = top + laneHeight;
@@ -112,6 +106,12 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
           const color = laneInfo[key].color;
           return (
             <g key={key}>
+              {key === 'bpm' && gap && (
+                <g>
+                  <rect x={x(gap.fromMinute)} y={top} width={Math.max(0, x(gap.toMinute) - x(gap.fromMinute))} height={laneHeight} fill={`url(#${id}-gap)`} opacity=".9" />
+                  <text x={x((gap.fromMinute + gap.toMinute) / 2)} y={top + 12} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#885312">心率缺測</text>
+                </g>
+              )}
               <text x={6} y={top + 12} fontSize="11.5" fontWeight="750" fill={color}>{laneInfo[key].label}</text>
               <text x={6} y={top + 26} fontSize="10" fill="#7a7f78">{laneInfo[key].unit}</text>
               <text x={left - 6} y={top + 10} fontSize="10" textAnchor="end" fill="#7a7f78">{Math.round(high)}</text>
@@ -146,6 +146,27 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
           </text>
         ))}
       </svg>
+      <details className="lanes__table">
+        <summary>用文字看每一分鐘</summary>
+        <label className="filter-control">選擇分鐘
+          <select value={hover ?? ''} onChange={(event) => setHover(event.target.value === '' ? null : Number(event.target.value))}>
+            <option value="">尚未選擇</option>
+            {samples.map((sample) => <option key={sample.minute} value={sample.minute}>第 {sample.minute} 分鐘</option>)}
+          </select>
+        </label>
+        <table className="sessions-table">
+          <caption>逐分鐘讀值。心率缺測只標在心跳，其他仍有的數字照樣列出。</caption>
+          <thead><tr><th>分鐘</th>{visible.map((key) => <th key={key}>{laneInfo[key].label}</th>)}</tr></thead>
+          <tbody>
+            {samples.map((sample) => (
+              <tr key={sample.minute}>
+                <th scope="row"><button type="button" onClick={() => setHover(sample.minute)}>第 {sample.minute} 分鐘</button></th>
+                {visible.map((key) => <td key={key}>{sample[key] ?? (key === 'bpm' && gap && sample.minute >= gap.fromMinute && sample.minute < gap.toMinute ? '缺測' : '—')}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
     </div>
   );
 }

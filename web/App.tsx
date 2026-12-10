@@ -157,6 +157,8 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   const [snapshot, setSnapshot] = useState<AuthorizedSnapshot>();
   const [team, setTeam] = useState<RelationshipView>();
   const [chatOpen, setChatOpen] = useState(false);
+  const [pickedSessionId, setPickedSessionId] = useState<string>();
+  const [openReport, setOpenReport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -179,6 +181,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
     return false;
   }, [onUnauthorized]);
 
+  const closeReportPrompt = useCallback(() => setOpenReport(false), []);
   const loadWorkspace = useCallback(async () => {
     if (mutationInProgress.current) return;
     const turn = ++sequence.current;
@@ -238,6 +241,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   async function runAction(input: ActionRequest) {
     const result = await perform(() => post<AuthorizedSnapshot>('/api/actions', input));
     if (result) setSnapshot(result);
+    return Boolean(result);
   }
 
   async function logSessions(entries: SessionDraft[]) {
@@ -269,6 +273,10 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   }
 
   const session = snapshot?.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+  const medicalId = pickedSessionId && snapshot?.sessions.some((item) => item.id === pickedSessionId)
+    ? pickedSessionId
+    : snapshot?.versionSessionId;
+  const medicalSession = snapshot?.sessions.find((item) => item.id === medicalId) ?? session;
   const entry = findPage(page);
   // 這些頁面自帶主視覺或標題，不另外顯示頁首
   const heroPage = page === 'elder-today' || page === 'family-overview' || page === 'team';
@@ -278,7 +286,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   function renderPage() {
     if (!snapshot) return null;
     switch (page) {
-      case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} />;
+      case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} openReport={openReport} onOpened={closeReportPrompt} onOpenBasis={() => move('agents')} />;
       case 'elder-history': return <ElderHistory snapshot={snapshot} />;
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
       case 'family-overview': return <FamilyOverview snapshot={snapshot} session={session} notifications={team?.links.some((link) => link.status === 'active' && link.notifications) ?? false} onOpenTeam={() => move('team')} />;
@@ -289,8 +297,8 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
       case 'coach-sessions': return <CoachSessions snapshot={snapshot} />;
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;
-      case 'medical-clinical': return session && <MedicalClinical snapshot={snapshot} />;
-      case 'medical-ledger': return session && <MedicalLedger snapshot={snapshot} session={session} verify={verify} busy={busy} review={review} />;
+      case 'medical-clinical': return medicalSession && <MedicalClinical snapshot={snapshot} sessionId={medicalSession.id} onSelect={setPickedSessionId} onOpenLedger={() => move('medical-ledger')} />;
+      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} />;
       case 'flow': return <DataFlow snapshot={snapshot} />;
       case 'agents': return <AgentLog snapshot={snapshot} />;
       default: return null;
@@ -331,9 +339,13 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
           {page !== 'team' && caseState === 'unlinked' && (
             <section className="card access-welcome">
               <span className="section-mark"><Icon name="shield" size={28} /></span>
-              <h2>等待個案授權</h2>
-              <p>長輩同意分享後，您可以查閱這位個案授權給您的紀錄。已有邀請碼時，請到照護團隊輸入。</p>
-              <button className="button button--primary" type="button" onClick={() => move('team')}>輸入邀請碼<Icon name="arrow" size={18} /></button>
+              <h2>{team?.links.some((link) => link.status === 'revoked') ? '分享已撤回' : team?.links.some((link) => link.status === 'expired') ? '分享已過期' : '尚未授權'}</h2>
+              <p>{team?.links.some((link) => link.status === 'revoked')
+                ? '長輩已撤回查閱。這頁不再顯示個案內容。若要再看，請請長輩重新邀請。'
+                : team?.links.some((link) => link.status === 'expired')
+                  ? '這份授權已過期，個案內容已從這頁移除。請請長輩重新建立邀請。'
+                  : '長輩同意分享後才能查看。已有邀請碼時，請到照護團隊輸入。'}</p>
+              <button className="button button--primary" type="button" onClick={() => move('team')}>{team?.links.length ? '查看照護團隊' : '輸入邀請碼'}<Icon name="arrow" size={18} /></button>
             </section>
           )}
           {page !== 'team' && caseState === 'loading' && <SkeletonPage />}
@@ -343,7 +355,19 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
           {page !== 'team' && caseState === 'ready' && renderPage()}
         </div>
       </main>
-      {friendly && caseState === 'ready' && <Assistant open={chatOpen} setOpen={setChatOpen} onAccessLost={handleAccessError} />}
+      {friendly && caseState === 'ready' && session && (
+        <Assistant
+          open={chatOpen}
+          setOpen={setChatOpen}
+          onAccessLost={handleAccessError}
+          context={{ person: snapshot?.person.name ?? '', sessionId: session.id, when: `${session.date} ${session.time}` }}
+          onFollow={(intent) => {
+            setChatOpen(false);
+            if (intent === 'report' && role === 'elder') setOpenReport(true);
+            move(intent === 'status' && role === 'family' ? 'family-overview' : rolePages[role][0].id);
+          }}
+        />
+      )}
     </div>
   );
 }
