@@ -4,10 +4,12 @@ import type { Db } from './db.js';
 
 export type StoredInvite = Omit<Invite, 'code'> & { codeDigest: string };
 export type ResolveAccount = (accountId: string) => DirectoryAccount | undefined;
+// 資料庫只負責授權與求助欄位；風險等級由上層依場次計算
+export type CaseCard = Omit<CaseSummary, 'risk' | 'riskReasons'>;
 
 export async function listSharedCases(db: Db, accountId: string, institution: string, at: string) {
   // 和 findActiveLink 一樣，每案只採用最新一筆有效授權。
-  const rows = await db.query<CaseSummary & { pending_help: boolean }>(
+  const rows = await db.query<CaseCard & { pending_help: boolean; exercise_detail: boolean }>(
     `with active_links as (
        select distinct on (l.case_id) l.case_id, l.scopes, p.role
        from access_links l join profiles p on p.id = l.account_id
@@ -16,7 +18,8 @@ export async function listSharedCases(db: Db, accountId: string, institution: st
          and l.expires_at::timestamptz > $3::timestamptz
        order by l.case_id, l.seq desc
      )
-     select c.id, c.name, c.age, h.case_id is not null as pending_help
+     select c.id, c.name, c.age, h.case_id is not null as pending_help,
+       'exercise-detail' = any(l.scopes) as exercise_detail
      from cases c join case_state s on s.case_id = c.id
      join active_links l on l.case_id = c.id
      left join help_requests h on h.case_id = c.id and h.status = 'notified'
@@ -25,7 +28,11 @@ export async function listSharedCases(db: Db, accountId: string, institution: st
      order by pending_help desc, c.id`,
     [accountId, institution, at],
   );
-  return rows.map(({ pending_help, ...card }): CaseSummary => pending_help ? { ...card, pendingHelp: true } : card);
+  return rows.map(({ pending_help, exercise_detail, ...card }) => ({
+    ...card,
+    ...(pending_help ? { pendingHelp: true as const } : {}),
+    exerciseDetail: exercise_detail,
+  }));
 }
 
 type Row = Record<string, unknown>;

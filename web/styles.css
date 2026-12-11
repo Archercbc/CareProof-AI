@@ -349,6 +349,9 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .chat-launcher:hover { background: #365668; }
 .chat-panel { width: min(365px, 100vw - 28px); max-height: min(590px, 100svh - 92px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #b7a98d; border-radius: 15px; color: var(--ink); background: var(--white); box-shadow: 0 12px 40px #25394730; }
+.chat-panel--page { width: 100%; max-width: 720px; max-height: none; box-shadow: none; }
+.chat-panel--page .chat-panel__messages { max-height: 420px; }
+.chat-panel--page .chat-panel__prompts button { font-size: 14px; }
 .chat-panel__header { display: flex; align-items: center; gap: 9px; flex-shrink: 0; border-bottom: 1px solid #dbceb1; padding: 12px 13px; background: #f4e5c6; }
 .chat-panel__header h2 { font-size: 16px; }
 .chat-panel__header p { color: var(--muted); font-size: 12px; }

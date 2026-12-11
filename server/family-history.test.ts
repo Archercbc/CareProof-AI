@@ -11,7 +11,7 @@ test('醫療本期只統計計畫生效後的場次，舊紀錄保留，其他�
   assert.equal(demo.plan?.startDate, '2026-11-02');
   const current = planSummary(demo.sessions, demo.plan);
   assert.deepEqual([current.sessions.length, current.weeks, current.targetSessions, current.percent], [13, 3, 12, 108]);
-  assert.equal(current.sessions.filter(({ missingMinutes }) => missingMinutes).length, 2);
+  assert.deepEqual(current.sessions.filter(({ missingMinutes }) => missingMinutes).map(({ id }) => id), ['TSX-004']);
   const manual = { ...demo.sessions[0], id: 'manual', samples: [{ ...demo.sessions[0].samples[0], bpm: 182 }] };
   const withManual = planSummary([...demo.sessions, manual], demo.plan);
   assert.deepEqual(withManual.overCeiling, { readings: 3, sessions: 2 });
@@ -33,17 +33,18 @@ test('本期分母涵蓋沒有登錄的日曆週，無本期紀錄或安排時�
   assert.equal(planSummary(sessions, null).percent, null);
 });
 
-test('王奶奶的六週運動量按週一分組，家屬摘要截至情境日，不預先計入回訪', () => {
+test('王奶奶的六週運動量按週一分組，家屬摘要包含已完成的回訪', () => {
   const demo = snapshot(initialState());
   assert.equal(demo.scenarioSessionId, 'TSX-012');
   assert.equal(demo.followUpSessionId, 'TSX-013');
+  assert.equal(demo.familyReportThrough, '2026-11-19');
   assert.deepEqual(demo.sessions.slice(0, 13).map(({ id, date }) => [id, date]), [
     ['TSX-013', '2026-11-19'], ['TSX-012', '2026-11-18'], ['TSX-011', '2026-11-17'], ['TSX-010', '2026-11-16'],
     ['TSX-009', '2026-11-14'], ['TSX-008', '2026-11-13'], ['TSX-007', '2026-11-12'], ['TSX-006', '2026-11-10'],
     ['TSX-005', '2026-11-09'], ['TSX-004', '2026-11-08'], ['TSX-003', '2026-11-06'], ['TSX-002', '2026-11-04'],
     ['TSX-001', '2026-11-02'],
   ]);
-  const days = ['10-12', '10-19', '10-26', '11-02', '11-09', '11-16', '11-19'].map((day) => '2026-' + day);
+  const days = ['10-12', '10-19', '10-26', '11-02', '11-09', '11-16', '11-20'].map((day) => '2026-' + day);
   const weeks = days.slice(0, -1).map((start, index) => {
     const sessions = demo.sessions.filter(({ date }) => date >= start && date < days[index + 1]);
     return [
@@ -52,7 +53,7 @@ test('王奶奶的六週運動量按週一分組，家屬摘要截至情境日�
       sessions.reduce((minutes, item) => minutes + item.missingMinutes, 0),
     ];
   });
-  assert.deepEqual(weeks, [[3, 32, 0], [4, 53, 3], [4, 60, 0], [4, 64, 2], [5, 76, 0], [3, 53, 4]]);
+  assert.deepEqual(weeks, [[3, 32, 0], [4, 53, 3], [4, 60, 0], [4, 64, 2], [5, 86, 0], [4, 64, 0]]);
   const gap = demo.sessions.find(({ date }) => date === '2026-10-23');
   assert(gap);
   assert.deepEqual(gap.samples.filter(({ bpm }) => bpm === null).map(({ minute }) => minute), [5, 6, 7]);

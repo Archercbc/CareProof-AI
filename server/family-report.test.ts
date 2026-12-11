@@ -35,25 +35,25 @@ test('家屬週報不因補登而倒退，配戴待辦只顯示目前狀態', as
   assert(reports.slice(1).every(({ taskStatus }) => taskStatus === undefined));
 });
 
-test('只補登早期場次時仍截至原始示範日，不提早計入回訪', () => {
+test('只補登早期場次時，家屬週報仍包含本週已完成的回訪', () => {
   const state = initialState();
   const older = { ...state.sessions[0], id: 'backfill', date: '2026-10-20' };
   state.focusSessionId = older.id;
   state.sessions.unshift(older);
   state.extraIntake.push({ ...data.intake[0], id: 'backfill-intake', sessionId: older.id, receivedAt: '2026-10-20T09:40:00+08:00' });
   const [current] = familyReports(project(snapshot(state), false, null, []));
-  assert.deepEqual([current.end, current.count, current.minutes], ['2026-11-18', 3, 53]);
+  assert.deepEqual([current.end, current.count, current.minutes], ['2026-11-19', 4, 64]);
 });
 
-test('週一開始，截至示範場次當天，只和上週相同天數比較，缺測仍計入運動時間', () => {
+test('週一開始，截至已完成的回訪，只和上週相同天數比較，缺測仍計入運動時間', () => {
   const [current, last, earlier] = familyReports(data);
-  assert.deepEqual([current.start, current.end, current.partial], ['2026-11-16', '2026-11-18', true]);
-  assert.deepEqual([current.count, current.minutes, current.percent, current.missingMinutes], [3, 53, 75, 4]);
-  assert.equal(current.change, 23); // 上週一至三為 12 + 18 分鐘
-  assert.deepEqual(current.sessions.map(({ date }) => date), ['2026-11-18', '2026-11-17', '2026-11-16']);
+  assert.deepEqual([current.start, current.end, current.partial], ['2026-11-16', '2026-11-19', true]);
+  assert.deepEqual([current.count, current.minutes, current.percent, current.missingMinutes], [4, 64, 100, 0]);
+  assert.equal(current.change, 14); // 上週一至四為 12 + 18 + 20 分鐘
+  assert.deepEqual(current.sessions.map(({ date }) => date), ['2026-11-19', '2026-11-18', '2026-11-17', '2026-11-16']);
   assert.deepEqual([last.start, last.end, last.partial], ['2026-11-09', '2026-11-15', false]);
-  assert.deepEqual([last.count, last.minutes, last.percent, last.change], [5, 76, 100, 12]);
-  assert.equal(earlier.missingMinutes, 2);
+  assert.deepEqual([last.count, last.minutes, last.percent, last.change], [5, 86, 100, 22]);
+  assert.deepEqual([earlier.minutes, earlier.missingMinutes], [64, 2]);
 });
 
 test('提醒必須同週且屬於該週場次，只引用家屬 Agent 在截止日前的最新摘要', () => {
@@ -64,19 +64,19 @@ test('提醒必須同週且屬於該週場次，只引用家屬 Agent 在截止�
     task: { id: 'private-id', status: 'pending', report: 'private-note', due: '', owner: 'private-owner' },
     alerts: [
       ...data.alerts,
-      { ...reminder, time: '2026-11-19T00:00:00+08:00', title: '尚未發生' },
+      { ...reminder, time: '2026-11-20T00:00:00+08:00', title: '尚未發生' },
       { ...reminder, sessionId: 'TSX-007', title: '其他週場次' },
     ],
     agentLog: [
       { ...entry, agent: 'care', title: '其他角色' },
       { ...entry, kind: 'human', title: '人工紀錄' },
-      { ...entry, time: '2026-11-19T08:00:00+08:00', title: '隔天回訪' },
+      { ...entry, time: '2026-11-20T08:00:00+08:00', title: '截止後回訪' },
       { ...entry, time: '2026-11-16T08:00:00+08:00', title: '較舊的摘要' },
       entry,
     ],
   });
-  assert.deepEqual(current.alerts.map(({ title }) => title), ['自覺費力偏高']);
-  assert.deepEqual(last.alerts.map(({ title }) => title), ['運動中心率超過安全上限']);
+  assert.deepEqual(current.alerts.map(({ id }) => id).sort(), ['ALT-01', 'ALT-02']);
+  assert.deepEqual(last.alerts, []);
   assert.equal(current.agent?.title, entry.title);
   assert.equal(current.agent?.detail, entry.detail);
   assert.equal(last.agent, undefined);
@@ -103,7 +103,7 @@ test('六週趨勢跨年保留空週，缺少資料或計畫不推算進度，�
   assert.equal(reports[1].count, 0);
   assert.equal(reports[1].percent, null);
   assert.equal(reports.at(-1)?.start, '2026-11-02');
-  assert.equal(familyReports({ ...data, scenarioSessionId: 'unknown' })[0]?.end, '2026-11-18');
+  assert.equal(familyReports({ ...data, scenarioSessionId: 'unknown' })[0]?.end, '2026-11-19');
   assert.deepEqual(familyReports({ ...data, sessions: [] }), []);
   assert.deepEqual(familyReports({ ...data, familyReportThrough: '2027-01-03' }), []);
 });

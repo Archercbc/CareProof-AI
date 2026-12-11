@@ -97,7 +97,7 @@ test('每個帳號用 passwordFor(username) 的密碼；重跑兩次，第二次
   const second = await ensureAuthUsers({ url, secretKey, passwordFor, profiles: demoProfiles, fetch: fake.impl });
   assert.deepEqual(second.map(({ username }) => username), demoProfiles.map(({ username }) => username));
   assert(second.every(({ outcome }) => outcome === 'updated'));
-  assert.equal(fake.users.size, 5);
+  assert.equal(fake.users.size, demoProfiles.length);
   for (const profile of demoProfiles) {
     assert.deepEqual(fake.users.get(profile.authUserId), {
       email: `${profile.username}@careproof.test`, password: passwordFor(profile.username),
@@ -144,10 +144,11 @@ test('PUT 回非 200 也丟錯，訊息不含密碼', async () => {
   );
 });
 
-test('checkLogins：種子完成後五個角色都通過', async () => {
+test('checkLogins：使用本機預設密碼完成種子後，所有展示帳號都通過', async () => {
   const fake = fakeSupabase();
-  await ensureAuthUsers({ url, secretKey, passwordFor, profiles: demoProfiles, fetch: fake.impl });
-  const checks = await checkLogins({ url, publishableKey, passwordFor, profiles: demoProfiles, fetch: fake.impl });
+  const localPasswordFor = passwordSource(url, {});
+  await ensureAuthUsers({ url, secretKey, passwordFor: localPasswordFor, profiles: demoProfiles, fetch: fake.impl });
+  const checks = await checkLogins({ url, publishableKey, passwordFor: localPasswordFor, profiles: demoProfiles, fetch: fake.impl });
   assert.deepEqual(checks.map(({ role, username, ok }) => [role, username, ok]),
     demoProfiles.map(({ role, username }) => [role, username, true]));
   const login = fake.calls.find(({ path }) => path.startsWith('/auth/v1/token'));
@@ -227,14 +228,15 @@ test('passwordSource：資料庫不是本機時和 SUPABASE_URL 不是本機一�
 
 test('passwordSource：本機沒設 SEED_PASSWORD 用每個帳號各自的預設密碼', () => {
   const source = passwordSource(url, {});
-  for (const profile of demoProfiles) assert.equal(source(profile.username), defaultPasswords[profile.username]);
-  assert.equal(new Set(demoProfiles.map(({ username }) => source(username))).size, 5);
+  const usernames = new Set([...demoProfiles.map(({ username }) => username), 'care-b', 'coach-b', 'medical-b']);
+  for (const username of usernames) assert.equal(source(username), defaultPasswords[username]);
+  assert.equal(new Set([...usernames].map(source)).size, usernames.size);
   assert.throws(() => source('stranger'), /stranger/);
   // 空字串當作沒設
   assert.equal(passwordSource(url, { SEED_PASSWORD: '' })('elder'), defaultPasswords.elder);
 });
 
-test('passwordSource：本機設了 SEED_PASSWORD，五個帳號都用它', () => {
+test('passwordSource：本機設了 SEED_PASSWORD，所有展示帳號都用它', () => {
   const source = passwordSource(url, { SEED_PASSWORD: 'my-own-password' });
   for (const { username } of demoProfiles) assert.equal(source(username), 'my-own-password');
 });
@@ -257,7 +259,7 @@ test('passwordSource 遠端保護：每一種組合', () => {
   for (const password of Object.values(defaultPasswords)) {
     assert.throws(() => passwordSource(remote, { SEED_ALLOW_REMOTE: '1', SEED_PASSWORD: password }), /預設/, password);
   }
-  // 全部合格：五個帳號都用自訂密碼
+  // 全部合格：所有展示帳號都用自訂密碼
   const source = passwordSource(remote, { SEED_ALLOW_REMOTE: '1', SEED_PASSWORD: strong });
   for (const { username } of demoProfiles) assert.equal(source(username), strong);
 });

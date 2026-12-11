@@ -76,11 +76,11 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
 }
 
 const statusReplies: Record<CareStatus, string> = {
-  pending: '配戴回報已登記，正在等候居服員接手。',
-  accepted: '居服員已接手配戴確認。',
-  adjusted: '居服員已記錄協助重新配戴，下一場活動後會再回訪。',
+  pending: '本人回報已登記，正在等候居服員接手。',
+  accepted: '居服員已接手處理回報。',
+  adjusted: '居服員已記錄處理情形，下一場活動後會再回訪。',
   followup: '居服員已完成回訪，正在等候確認結案。',
-  closed: '居服員已確認配戴處理與回訪結案。',
+  closed: '居服員已完成回訪並結案。',
 };
 
 function smallTalk(message: string, name: string): ChatResult {
@@ -135,7 +135,7 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     if (!snapshot.task) {
       const current = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
       if (current?.gap) return { intent: 'status', reply: '有一段心跳沒收到，目前尚未有回報。原因仍待確認。' };
-      return { intent: 'status', reply: '目前沒有待確認的配戴回報。' };
+      return { intent: 'status', reply: '目前沒有待處理的照護待辦。' };
     }
     const owner = snapshot.task.owner ? `${snapshot.task.owner}。` : '';
     return { intent: 'status', reply: statusReplies[snapshot.task.status] + (snapshot.task.status === 'accepted' && owner ? owner : '') };
@@ -154,17 +154,38 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
   if (owner && /加油|鼓勵|打氣/.test(message)) {
     return { intent: 'chat', reply: `${snapshot.person.name}，我幫你加油！照著自己的步調來，每一小步都算數。` };
   }
-  if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白/.test(message)) {
+  if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白|停下/.test(message)) {
     if (owner) return smallTalk(message, snapshot.person.name);
-    if (snapshot.familyCanViewCareStatus === false) return { intent: 'scope', reply: '我可以查運動紀錄和心跳紀錄的空白時段。' };
-    if (!link?.scopes.includes('exercise-summary')) return { intent: 'scope', reply: '我可以查照護人員的接手進度。' };
-    return { intent: 'scope', reply: '我可以查運動紀錄、心跳紀錄的空白時段，以及照護人員的接手進度。你想查哪一項？' };
+    const exercise = link?.scopes.includes('exercise-summary');
+    const care = snapshot.familyCanViewCareStatus !== false;
+    if (!exercise && !care) return { intent: 'scope', reply: '尚未取得查看運動摘要或照護進度的授權。' };
+    if (!care) return { intent: 'scope', reply: '我可以查運動紀錄、提早停止與心跳紀錄的空白時段。' };
+    if (!exercise) return { intent: 'scope', reply: '我可以查照護人員的接手進度。' };
+    return { intent: 'scope', reply: '我可以查運動紀錄、提早停止與心跳紀錄的空白時段，以及照護人員的接手進度。' };
   }
   if (!owner && !link?.scopes.includes('exercise-summary')) {
     return { intent: 'scope', reply: '尚未取得查看運動摘要的授權。' };
   }
   const session = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
   if (!session) return { intent: 'record', reply: '目前沒有可查閱的運動場次。' };
+  // 心跳很快而停止：轉述原話，並說明不是缺資料
+  if (session.stopReason === 'heart-rate') {
+    return {
+      intent: 'record',
+      reply: '這場運動目標 ' + session.targetMinutes + ' 分鐘，第 ' + session.durationMinutes + ' 分鐘停下來。'
+        + (session.selfReport ? '長輩當時說：「' + session.selfReport + '」' : '心跳變得很快、覺得很喘。')
+        + '心率有超過醫療團隊設定的上限，不是資料不見。',
+    };
+  }
+  // 長輩自述疲累而中止：轉述原話，不推測原因
+  if (session.stopReason === 'fatigue') {
+    return {
+      intent: 'record',
+      reply: '這場運動目標 ' + session.targetMinutes + ' 分鐘，第 ' + session.durationMinutes + ' 分鐘停下來。'
+        + (session.selfReport ? '長輩當時說：「' + session.selfReport + '」' : '')
+        + '居服員下次回訪會特別確認。',
+    };
+  }
   if (!session.gap) {
     return { intent: 'record', reply: '這場運動已完成 ' + session.durationMinutes + ' 分鐘，心率資料完整。' };
   }
@@ -189,6 +210,18 @@ function weekStartIso(iso: string) {
 
 function overCeilingMinutes(session: Session, ceiling: number) {
   return session.samples.filter((sample) => sample.bpm !== null && sample.bpm > ceiling).length;
+}
+
+function isHeartRateStop(session: Session) {
+  return session.stoppedEarly && session.stopReason === 'heart-rate';
+}
+
+function otherStopTitle(session: Session) {
+  return session.stopReason === 'fatigue' ? '自述不適後提前中止' : '運動提前中止，原因待確認';
+}
+
+function otherStopDetail(session: Session) {
+  return `運動 ${session.durationMinutes} 分鐘後停下。${session.selfReport ? `長輩當時表示：「${session.selfReport}」` : ''}`;
 }
 
 function equipmentName(equipment: Session['equipment']) {
@@ -296,16 +329,18 @@ export function clinicalAgentReply(
   if (mode === 'alerts') {
     const overSessions = ordered.filter((session) => overCeilingMinutes(session, ceiling) > 0 || (session.peakBpm ?? 0) > ceiling);
     const gapSessions = ordered.filter((session) => session.missingMinutes > 0);
-    const stoppedSessions = ordered.filter((session) => session.stoppedEarly);
+    const heartRateStops = overSessions.filter(isHeartRateStop);
+    const otherStops = ordered.filter((session) => session.stoppedEarly && !isHeartRateStop(session));
     const totalOverMin = ordered.reduce((sum, session) => sum + overCeilingMinutes(session, ceiling), 0);
     const totalGapMin = gapSessions.reduce((sum, session) => sum + session.missingMinutes, 0);
     const bullets: string[] = [
-      `超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）：共 ${overSessions.length} 場、累計 ${totalOverMin} 分鐘${stoppedSessions.length ? `；其中提前停止 ${stoppedSessions.length} 場（${stoppedSessions.map((item) => `${item.date} ${item.id}`).join('、')}）` : ''}。`,
+      `超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）：共 ${overSessions.length} 場、累計 ${totalOverMin} 分鐘${heartRateStops.length ? `；其中提前停止 ${heartRateStops.length} 場（${heartRateStops.map((item) => `${item.date} ${item.id}`).join('、')}）` : ''}。`,
+      ...otherStops.map((item) => `${item.date}（${item.id}）${otherStopTitle(item)}。${otherStopDetail(item)}`),
       `心率缺測場次：共 ${gapSessions.length} 場、累計 ${totalGapMin} 分鐘（${gapSessions.length ? gapSessions.map((item) => `${item.date} ${item.id} 缺 ${item.missingMinutes} 分`).join('、') : '無缺測'}），皆保留空白不補值。`,
       ...snapshot.alerts.map((alert) => `[${alert.level === 'stop' ? '停止警示' : '留意事件'}] ${alert.time.slice(0, 10)} ${alert.title}：${alert.detail}（處置：${alert.resolution}）`),
     ];
     if (!snapshot.alerts.length) bullets.push('安全事件清冊：本個案目前無系統觸發之停止或異常警示紀錄。');
-    const focusSession = stoppedSessions.at(-1) ?? overSessions.at(-1) ?? gapSessions.at(-1);
+    const focusSession = heartRateStops.at(-1) ?? overSessions.at(-1) ?? otherStops.at(-1) ?? gapSessions.at(-1);
     return {
       action: 'alerts',
       title: '超心率上限、安全警示與缺測盤點',
@@ -452,7 +487,9 @@ export function buildClinicalBrief(
   const totalGapMin = gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0);
   const overSessions = ordered.filter((item) => overCeilingMinutes(item, ceiling) > 0 || (item.peakBpm ?? 0) > ceiling);
   const totalOverMin = ordered.reduce((sum, item) => sum + overCeilingMinutes(item, ceiling), 0);
-  const stoppedSession = ordered.filter((item) => item.stoppedEarly).at(-1);
+  const overFocus = overSessions.filter(isHeartRateStop).at(-1) ?? overSessions.at(-1);
+  const otherStops = ordered.filter((item) => item.stoppedEarly && !isHeartRateStop(item));
+  const otherStop = otherStops.at(-1);
   const withVitals = ordered.filter((item) => item.before && item.after);
   const latestVitals = withVitals.at(-1);
   const latestVersion = snapshot.versions[0];
@@ -481,10 +518,10 @@ export function buildClinicalBrief(
       id: 'risk',
       tool: 'detect_ceiling_breach',
       label: '3. 風險與上限比對',
-      status: overSessions.length > 0 || snapshot.alerts.length > 0 ? 'warn' : 'ok',
-      detail: overSessions.length
-        ? `檢出 ${overSessions.length} 場超上限（${totalOverMin} 分）與 ${snapshot.alerts.length} 筆警示`
-        : `全期最高心率未逾上限（${plan?.bpmCeiling ?? '—'} bpm）`,
+      status: overFocus || otherStop || snapshot.alerts.length > 0 ? 'warn' : 'ok',
+      detail: `${overFocus
+        ? `檢出 ${overSessions.length} 場超上限（${totalOverMin} 分）`
+        : '可查閱的紀錄未發現心率超上限'}；${snapshot.alerts.length} 筆警示${otherStop ? `，另有 ${otherStops.length} 場提前中止` : ''}。`,
     },
     {
       id: 'provenance',
@@ -498,14 +535,22 @@ export function buildClinicalBrief(
   ];
 
   const highlights: ClinicalHighlight[] = [];
-  if (stoppedSession || overSessions.length > 0) {
-    const focus = stoppedSession ?? overSessions.at(-1)!;
+  if (overFocus) {
     highlights.push({
       id: 'hl-over',
       tone: 'warn',
-      title: `${focus.date}（${focus.id}）心率超過核定上限`,
-      detail: `最高 ${focus.peakBpm ?? '—'} bpm（核定上限 ${plan?.bpmCeiling ?? '—'} bpm），累計超限 ${totalOverMin} 分鐘${focus.stoppedEarly ? '並依規則提前中止' : ''}，建議回診優先檢視該場逐分鐘反應。`,
-      sessionId: focus.id,
+      title: `${overFocus.date}（${overFocus.id}）心率超過核定上限`,
+      detail: `最高 ${overFocus.peakBpm ?? '—'} bpm（核定上限 ${plan?.bpmCeiling ?? '—'} bpm）${isHeartRateStop(overFocus) ? '，並依規則提前中止' : ''}。建議回診優先檢視該場的心率紀錄。`,
+      sessionId: overFocus.id,
+    });
+  }
+  if (otherStop) {
+    highlights.push({
+      id: 'hl-stop',
+      tone: 'warn',
+      title: `${otherStop.date}（${otherStop.id}）${otherStopTitle(otherStop)}`,
+      detail: otherStopDetail(otherStop),
+      sessionId: otherStop.id,
     });
   }
   if (gapSessions.length > 0) {

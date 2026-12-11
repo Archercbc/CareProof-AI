@@ -5,7 +5,11 @@ import { AcceptCareInvite } from './CareTeam';
 import { post, problemText, request, RequestError } from './client';
 import { Icon } from './icon';
 import { Sidebar } from './Sidebar';
-import { SkeletonPage } from './ui';
+import { Badge, SkeletonPage } from './ui';
+import { riskLabels, type RiskLevel } from '../shared/risk.js';
+import './case-risk.css';
+
+const riskTone: Record<RiskLevel, 'red' | 'amber' | 'teal'> = { urgent: 'red', watch: 'amber', safe: 'teal' };
 
 export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, onOpen, accessNotice }: WorkspaceProps & {
   onOpen: (id: string) => void;
@@ -84,25 +88,39 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnau
       <Sidebar account={account} page="cases" onCases={() => void refresh()} badges={{}} demoSwitch={demoSwitch}
         onSwitch={onSwitch} onSignOut={() => void signOut()} busy={busy} />
       <main id="workspace" className="suite-main" ref={main} tabIndex={-1}>
-        <header className="suite-heading"><div><h1>服務個案</h1><p>選擇已授權的長輩，查看照護紀錄。</p></div></header>
+        <header className="suite-heading"><div><h1>服務個案</h1><p>選擇已授權的長輩查看照護紀錄，優先顯示需要留意的事件。</p></div></header>
         {notice && <p className="form-notice" role="status">{notice}</p>}
         {loadError ? <div className="card empty-state"><p role="alert">{loadError}</p>
           <button className="button button--outline" type="button" onClick={() => void refresh()}>重新載入</button></div>
           : !cases ? <SkeletonPage /> : cases.length === 0 ? (
             <section className="card empty-state"><h2>尚未授權</h2><p>有長輩的邀請碼時，請在下方輸入。</p></section>
           ) : (
-            <ul className="case-list" aria-label="已授權的長輩">
-              {cases.map((person) => <li key={person.id}>
-                <button className={`card case-list__person${person.pendingHelp ? ' case-list__person--urgent' : ''}`}
-                  type="button" onClick={() => onOpen(person.id)}>
-                  <span className="team-avatar"><Icon name={person.pendingHelp ? 'help' : 'elder'} size={24} /></span>
-                  <span><strong>{person.name}</strong><small>{person.age} 歲・{person.id}</small></span>
-                  <span className="case-list__open" aria-live="polite">
-                    {person.pendingHelp ? '求助待接手' : '查看個案'}<Icon name="arrow" size={17} />
-                  </span>
-                </button>
-              </li>)}
-            </ul>
+            <>
+              {/* 三種等級的個案數，讓人員先看到要優先處理的人 */}
+              <ul className="case-risk-summary" aria-label="個案風險分布">
+                {(['urgent', 'watch', 'safe'] as const).map((level) => (
+                  <li key={level} className={`case-risk-summary__item case-risk-summary__item--${level}`}>
+                    <span>{riskLabels[level]}</span><strong>{cases.filter(({ risk }) => risk === level).length}</strong>
+                  </li>
+                ))}
+              </ul>
+              <ul className="case-list" aria-label="已授權的長輩">
+                {cases.map((person) => <li key={person.id}>
+                  <button className={`card case-list__person case-list__person--${person.risk}${person.pendingHelp ? ' case-list__person--urgent' : ''}`}
+                    type="button" onClick={() => onOpen(person.id)}>
+                    <span className="team-avatar"><Icon name={person.pendingHelp ? 'help' : 'elder'} size={24} /></span>
+                    <span>
+                      <strong>{person.name}</strong><small>{person.age} 歲・{person.id}</small>
+                      {person.risk && <span className="case-risk"><Badge tone={riskTone[person.risk]}>{riskLabels[person.risk]}</Badge>
+                        <span className="case-risk__reason">{person.riskReasons?.[0]}</span></span>}
+                    </span>
+                    <span className="case-list__open" aria-live="polite">
+                      {person.pendingHelp ? '求助待接手' : '查看個案'}<Icon name="arrow" size={17} />
+                    </span>
+                  </button>
+                </li>)}
+              </ul>
+            </>
           )}
         <details className="case-list__invite team-invite"><summary>輸入照護邀請碼</summary>
           <AcceptCareInvite busy={busy} onAccept={accept} />

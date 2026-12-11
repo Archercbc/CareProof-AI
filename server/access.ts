@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Account, AccessScope, DirectoryAccount, Invite, Link, RelationshipView, ShareDays } from '../shared/access.js';
+import type { Account, AccessScope, CaseSummary, DirectoryAccount, Invite, Link, RelationshipView, ShareDays } from '../shared/access.js';
 import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import {
@@ -7,7 +7,8 @@ import {
   setLinkRevoked, setLinkScopes, type StoredInvite,
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
-import { DemoError } from './demo.js';
+import { riskOrder } from '../shared/risk.js';
+import { caseRisk, DemoError } from './demo.js';
 import { readPushUsers } from './push-auth.js';
 
 export const defaultCaseId = 'CP-001';
@@ -26,6 +27,14 @@ export const demoProfiles: readonly Profile[] = [
   { id: 'coach', authUserId: '00000000-0000-4000-8000-000000000004', username: 'coach', name: '陳信宇',
     role: 'coach', organization: institution, scopes: ['exercise-summary', 'exercise-detail'] },
   { id: 'medical', authUserId: '00000000-0000-4000-8000-000000000005', username: 'medical', name: '周映彤',
+    role: 'medical', organization: institution,
+    scopes: ['exercise-summary', 'exercise-detail', 'care-history', 'version-verify'] },
+  // 同一角色的第二位，讓不同長輩可以掛到不同人。展示登入仍用上面三位。
+  { id: 'care-b', authUserId: '00000000-0000-4000-8000-000000000007', username: 'care-b', name: '高敏慈',
+    role: 'care', organization: institution, scopes: ['exercise-summary', 'care-workflow', 'care-history'] },
+  { id: 'coach-b', authUserId: '00000000-0000-4000-8000-000000000008', username: 'coach-b', name: '何品妍',
+    role: 'coach', organization: institution, scopes: ['exercise-summary', 'exercise-detail'] },
+  { id: 'medical-b', authUserId: '00000000-0000-4000-8000-000000000009', username: 'medical-b', name: '沈柏宇',
     role: 'medical', organization: institution,
     scopes: ['exercise-summary', 'exercise-detail', 'care-history', 'version-verify'] },
 ];
@@ -80,7 +89,7 @@ export function hasScope(link: Link | null, scope: AccessScope) {
   return link?.scopes.includes(scope) ?? false;
 }
 
-/** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
+/** 首次建案時產生 30 天的具名授權。有給 accountIds 就只連那些帳號。 */
 export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[], newCase = false): Promise<Link[]> {
   let allowReminder = false;
   if (newCase && caseId === defaultCaseId) {
@@ -192,7 +201,14 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     if (account.role === 'elder' || account.role === 'family') {
       throw new DemoError(403, '此個案名單僅提供照護專業人員查閱。');
     }
-    return listSharedCases(db, account.id, institution, new Date(now()).toISOString());
+    const cards = await listSharedCases(db, account.id, institution, new Date(now()).toISOString());
+    // 求助是否計入由 listSharedCases 依授權決定，沒有權限的角色看不到求助造成的等級變化
+    const ranked: CaseSummary[] = await Promise.all(cards.map(async ({ exerciseDetail, ...card }) => {
+      const { level, reasons } = await caseRisk(db, card.id, { pendingHelp: card.pendingHelp, exerciseDetail });
+      return { ...card, risk: level, riskReasons: reasons };
+    }));
+    return ranked.sort((a, b) => riskOrder[a.risk] - riskOrder[b.risk]
+      || Number(Boolean(b.pendingHelp)) - Number(Boolean(a.pendingHelp)) || a.id.localeCompare(b.id));
   }
 
   async function hasScopeIn(tx: Db, accountId: string, scope: AccessScope) {

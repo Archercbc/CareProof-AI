@@ -7,6 +7,9 @@ export const defaultPasswords: Readonly<Record<string, string>> = {
   care: 'Care@CareProof26',
   coach: 'Coach@CareProof26',
   medical: 'Medical@CareProof26',
+  'care-b': 'CareB@CareProof26',
+  'coach-b': 'CoachB@CareProof26',
+  'medical-b': 'MedicalB@CareProof26',
 };
 
 export const minRemotePasswordLength = 12;

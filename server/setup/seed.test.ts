@@ -17,15 +17,15 @@ import {
 const now = () => Date.parse('2026-12-09T08:00:00+08:00');
 const root = resolve('/repo/root');
 
-test('seedCase：五個帳號、個案資料、三筆授權都種進去，授權的帳號都在 profiles 裡（順序：profiles 先於授權）', async (t) => {
+test('seedCase：帳號、個案資料、授權都種進去，授權的帳號都在 profiles 裡（順序：profiles 先於授權）', async (t) => {
   const db = await openTestDb(t);
-  assert.deepEqual(await seedCase(db, now), { profiles: 5, demo: true, access: true });
+  assert.deepEqual(await seedCase(db, now), { profiles: 8, demo: true, access: true });
   const profiles = await db.query<{ id: string; auth_user_id: string; role: string }>(
     'select id, auth_user_id, role from profiles order by seq');
   assert.deepEqual(profiles.map(({ id, auth_user_id, role }) => [id, auth_user_id, role]),
     demoProfiles.map(({ id, authUserId, role }) => [id, authUserId, role]));
   const links = await db.query<{ account_id: string }>('select account_id from access_links order by seq desc');
-  assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach']);
+  assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach', 'medical']);
   const [sessions] = await db.query<{ n: number }>('select count(*) as n from exercise_sessions');
   assert.equal(sessions.n, 24);
 });
@@ -51,7 +51,7 @@ test('空庫併發初始化：第一筆交易提交後另一個程序先跑完�
   const first = await seedCase(firstDb, now);
   await seedCase(db, now);
   assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status', 'reminder-manage']);
-  assert.deepEqual(first, { profiles: 5, demo: true, access: true });
+  assert.deepEqual(first, { profiles: 8, demo: true, access: true });
   assert.deepEqual(second, { profiles: 0, demo: false, access: false });
 });
 
@@ -124,16 +124,16 @@ test('seedCase 的 caseId 參數：另一個個案各自種子', async (t) => {
   await seedCase(db, now);
   assert.deepEqual(await seedCase(db, now, 'CP-TEST'), { profiles: 0, demo: true, access: true });
   const [links] = await db.query<{ n: number }>(`select count(*) as n from access_links where case_id = 'CP-TEST'`);
-  assert.equal(links.n, 3);
+  assert.equal(links.n, 4);
 });
 
-test('單案升級為四案時保留名單、個案資料與已撤回授權', async (t) => {
+test('單案升級為十案時保留名單、個案資料與已撤回授權', async (t) => {
   const db = await openTestDb(t);
   await seedCase(db, now);
   await db.query("update cases set name = '王女士' where id = 'CP-001'");
   await db.query("update access_links set revoked_at = '2026-12-09T08:00:00+08:00' where case_id = 'CP-001' and account_id = 'coach'");
   const [before] = await db.query("select source_digest from case_state where case_id = 'CP-001'");
-  assert.deepEqual(await seedDemoCases(db, now), { profiles: 0, demo: 3, access: 3 });
+  assert.deepEqual(await seedDemoCases(db, now), { profiles: 0, demo: 9, access: 9 });
   assert.deepEqual(await seedDemoCases(db, now), { profiles: 0, demo: 0, access: 0 });
   const people = await db.query('select id, name, age from cases order by id');
   assert.deepEqual(people, [
@@ -141,6 +141,12 @@ test('單案升級為四案時保留名單、個案資料與已撤回授權', as
     { id: 'CP-002', name: '陳伯伯', age: 81 },
     { id: 'CP-003', name: '林阿姨', age: 72 },
     { id: 'CP-004', name: '李爺爺', age: 79 },
+    { id: 'CP-005', name: '張奶奶', age: 80 },
+    { id: 'CP-006', name: '吳爺爺', age: 84 },
+    { id: 'CP-007', name: '黃伯伯', age: 69 },
+    { id: 'CP-008', name: '蔡阿姨', age: 71 },
+    { id: 'CP-009', name: '許爺爺', age: 86 },
+    { id: 'CP-010', name: '劉奶奶', age: 75 },
   ]);
   const [after] = await db.query("select source_digest from case_state where case_id = 'CP-001'");
   assert.deepEqual(after, before);
@@ -165,7 +171,7 @@ test('升級舊版自訂編號的王奶奶複本時，沿用原始場次、姓�
   assert.equal(scenarioSessionId, 'TSX-012');
   assert.equal((await demo.verify({ role: 'elder', versionId: 'v1', mode: 'original' })).sourceValid, true);
   const links = await db.query<{ account_id: string }>('select account_id from access_links where case_id = $1 order by seq desc', [caseId]);
-  assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach']);
+  assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach', 'medical']);
 });
 
 test('resolveResetDir：repo 根目錄之下的資料目錄可以', () => {

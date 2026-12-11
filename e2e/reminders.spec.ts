@@ -15,10 +15,11 @@ test('長輩能設定每日提醒、從聊天查詢時間，並從通知回到�
   await time.fill('17:30');
   await button('儲存').click();
   await expect(button('修改吃藥時間 17:30')).toBeVisible();
-  await button('照護小幫手').click();
-  await page.getByRole('dialog').getByRole('button', { name: '我的提醒' }).click();
+  await mainNav(page).getByRole('button', { name: '照護小幫手' }).click();
+  await page.getByRole('main').getByRole('button', { name: '我的提醒', exact: true }).click();
   await expect(page.getByRole('log')).toContainText('17:30 吃藥');
   await button('查看我的提醒').click();
+  await expect(page.getByRole('heading', { name: '我的提醒' })).toBeVisible();
   await page.reload();
   await expect(mainNav(page).getByRole('button', { name: '我的提醒' })).toBeVisible();
   await page.goto('/#reminders');

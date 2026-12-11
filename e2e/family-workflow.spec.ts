@@ -101,7 +101,7 @@ test('家屬回看歷史週報，數字、場次和 Agent 資料說明會一起�
   await page.getByText('資料說明與計算方式').click();
   await expect(page.getByText(/每筆運動紀錄算一次/)).toBeVisible();
   await picker.selectOption('2026-11-09');
-  await expect(facts).toContainText('76 分鐘');
+  await expect(facts).toContainText('86 分鐘');
   await expect(page.getByText(/TSX-H006/)).toHaveCount(0);
   await page.getByRole('button', { name: '回到本週' }).click();
   await expect(picker).toHaveValue(current);

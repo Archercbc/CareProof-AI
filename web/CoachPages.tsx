@@ -79,7 +79,7 @@ export function CoachSessions({ snapshot }: { snapshot: DemoSnapshot }) {
                     <small>{item.durationMinutes} 分・{item.avgWatts ?? '—'} W・{item.avgMets} METs</small>
                   </span>
                   <Sparkline values={item.samples.map((sample) => sample.bpm)} color="#a4462f" width={64} height={26} />
-                  {item.stoppedEarly ? <Badge tone="red">停止</Badge> : item.gap ? <Badge tone="amber">缺測</Badge> : null}
+                  {item.stoppedEarly ? (item.stopReason === 'fatigue' ? <Badge tone="amber">中止（疲累）</Badge> : <Badge tone="red">停止</Badge>) : item.gap ? <Badge tone="amber">缺測</Badge> : null}
                 </button>
               </li>
             );
@@ -104,9 +104,10 @@ export function CoachSessions({ snapshot }: { snapshot: DemoSnapshot }) {
               <Stat label="平均強度" value={selected.avgMets} unit="METs" explain={statTerms.mets} />
               <Stat label="自覺費力" value={selected.rpe} unit="/ 10" explain={statTerms.rpe} tone={selected.rpe >= 7 ? 'warn' : undefined} />
             </dl>
-            {(selected.gap || mismatch || alert) && (
+            {(selected.gap || selected.stopReason === 'fatigue' || mismatch || alert) && (
               <div className="flag-row">
                 {selected.gap && <span className="flag flag--amber"><Icon name="info" size={15} />第 {selected.gap.fromMinute}–{selected.gap.toMinute} 分鐘心率缺測，不納入心率趨勢</span>}
+                {selected.stopReason === 'fatigue' && <span className="flag flag--amber"><Icon name="info" size={15} />第 {selected.durationMinutes} 分鐘中止，長輩自述{selected.selfReport ? `「${selected.selfReport}」` : '疲累'}</span>}
                 {mismatch && <span className="flag flag--amber"><Icon name="clock" size={15} />{mismatch.handling}</span>}
                 {alert && <span className={`flag flag--${alert.level === 'stop' ? 'red' : 'amber'}`}><Icon name="stop" size={15} />{alert.title}</span>}
               </div>
@@ -239,7 +240,7 @@ export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
                   <td>{item.avgMets}</td>
                   <td>{item.workKj} kJ</td>
                   <td>{item.rpe}</td>
-                  <td>{item.stoppedEarly ? <Badge tone="red">提早停止</Badge> : item.gap ? <Badge tone="amber">缺測 {item.missingMinutes} 分</Badge> : <Badge tone="teal">完整</Badge>}</td>
+                  <td>{item.stoppedEarly ? (item.stopReason === 'fatigue' ? <Badge tone="amber">中止（疲累）</Badge> : <Badge tone="red">提早停止</Badge>) : item.gap ? <Badge tone="amber">缺測 {item.missingMinutes} 分</Badge> : <Badge tone="teal">完整</Badge>}</td>
                 </tr>
               ))}
             </tbody>

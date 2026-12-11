@@ -32,24 +32,25 @@ export async function submitCredentials(page: Page, username: string, password: 
 }
 
 export const caseList = (page: Page) => page.getByRole('list', { name: '已授權的長輩' });
-export const assignedCases = {
-  care: ['王奶奶', '陳伯伯', '林阿姨'],
-  coach: ['王奶奶', '陳伯伯', '李爺爺'],
-  medical: ['林阿姨', '李爺爺'],
-};
+const demoCases = ['王奶奶', '陳伯伯', '林阿姨', '李爺爺', '張奶奶', '吳爺爺', '黃伯伯', '蔡阿姨', '許爺爺', '劉奶奶'];
 
 // 專業帳號先載入已授權名單，選案前側欄不應顯示任何個案資料。
+export async function expectCaseDirectory(page: Page, names: readonly string[]) {
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: '服務個案', exact: true })).toBeVisible();
+  await expect.poll(async () => (await caseList(page).locator('strong').allTextContents()).sort())
+    .toEqual([...names].sort());
+  await expect(main.getByText('輸入照護邀請碼', { exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar__case')).toHaveCount(0);
+}
+
 export async function expectWorkspace(page: Page, role: Role) {
   const { name, label, home } = people[role];
   const account = page.locator('.sidebar__account');
   await expect(account).toContainText(name);
   await expect(account).toContainText(label);
   if (role === 'care' || role === 'coach' || role === 'medical') {
-    const main = page.getByRole('main');
-    await expect(main.getByRole('heading', { name: '服務個案', exact: true })).toBeVisible();
-    await expect(caseList(page).locator('strong')).toHaveText(assignedCases[role]);
-    await expect(main.getByText('輸入照護邀請碼', { exact: true })).toBeVisible();
-    await expect(page.locator('.sidebar__case')).toHaveCount(0);
+    await expectCaseDirectory(page, demoCases);
     return;
   }
   await expect(mainNav(page).getByRole('button', { name: home, exact: true })).toBeVisible();

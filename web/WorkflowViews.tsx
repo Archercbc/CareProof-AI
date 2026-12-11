@@ -5,7 +5,7 @@ import { ClinicalBpChart, ClinicalHrChart, CompareBar, MetricLanes, ZoneBar } fr
 import { casePath, post, problemText, request } from './client';
 import { Icon } from './icon';
 import { compactDate, equipmentInfo, latestFirst, planSummary, recordedPercent, weekday, weekSummary, zoneMinutes } from './sessionAnalytics';
-import { Badge, CardTitle, CountUp, displayTime, gapPhrase, Metric, offset, progressSentence, shortStatus, statusLabels, statusSteps, Term, Timeline, type RunAction } from './ui';
+import { Badge, CardTitle, CountUp, displayTime, gapPhrase, Metric, offset, progressSentence, shortStatus, statusLabels, statusSteps, stopPhrase, Term, Timeline, type RunAction } from './ui';
 
 const nextCareStep = {
   pending: { action: 'accept', button: '接手待辦' },
@@ -29,20 +29,48 @@ function CareSteps({ current }: { current: CareStatus }) {
   );
 }
 
+// 長輩自述疲累而中止時，居服員下次回訪要逐項確認
+const revisitChecks = [
+  '詢問當時喘、累的情形，以及是否胸悶、頭暈',
+  '量測血壓、血氧與脈搏',
+  '了解睡眠、進食與服藥是否有變化',
+  '確認下一場是否需要降低強度，並回報教練',
+];
+
+function RevisitChecklist({ session }: { session: Session }) {
+  return (
+    <div className="callout callout--amber">
+      <Icon name="info" size={18} />
+      <div>
+        <strong>下次回訪注意事項</strong>
+        {session.selfReport && <p>{session.id} 長輩表示：「{session.selfReport}」</p>}
+        <ul className="handoff__list">{revisitChecks.map((line) => <li key={line}>{line}</li>)}</ul>
+      </div>
+    </div>
+  );
+}
+
 type QueueId = 'wear' | 'help';
 
 function today(snapshot: DemoSnapshot) {
   return snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId)?.date ?? snapshot.sessions[0]?.date ?? '';
 }
 
+function scenarioOf(snapshot: DemoSnapshot) {
+  return snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+}
+
 // 交班摘要：由服務紀錄 Agent 依已確認資料整理，只陳述事實與待辦
 function handoffLines(snapshot: DemoSnapshot) {
   const date = today(snapshot);
   const week = weekSummary(snapshot.sessions.filter((item) => item.date <= date), snapshot.plan, date);
-  const scenario = snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+  const scenario = scenarioOf(snapshot);
+  const fatigue = scenario?.stopReason === 'fatigue';
   const lines = [`本週完成 ${week.count} / ${week.targetSessions} 次運動，共 ${week.minutes} 分鐘。`];
   if (scenario?.gap) lines.push(`${compactDate(scenario.date)} ${scenario.id} 第 ${scenario.gap.fromMinute}–${scenario.gap.toMinute} 分鐘心率缺測，原因未確認。`);
-  if (snapshot.task) lines.push(`配戴確認待辦：${statusLabels[snapshot.task.status]}${snapshot.task.status === 'adjusted' ? `，下一場 ${snapshot.followUpSessionId} 後回訪` : ''}。`);
+  if (fatigue || scenario?.stopReason === 'heart-rate') lines.push(`${compactDate(scenario.date)} ${scenario.id} ${stopPhrase(scenario)}，完成 ${scenario.durationMinutes}／${scenario.targetMinutes} 分鐘、自評費力 ${scenario.rpe} 分。`);
+  if (snapshot.task) lines.push(`${fatigue ? '回訪確認' : '配戴確認'}待辦：${statusLabels[snapshot.task.status]}${snapshot.task.status === 'adjusted' ? `，下一場 ${snapshot.followUpSessionId} 後回訪` : ''}。`);
+  else if (fatigue) lines.push('尚未建立待辦；下次回訪請依「下次回訪注意事項」確認呼吸與疲累狀況。');
   else if (scenario?.gap) lines.push('尚無本人回報；訪視時可詢問當時配戴情形。');
   if (snapshot.help) lines.push(`本人求助：${snapshot.help.status === 'accepted' ? '已接手' : '等待接手'}。`);
   const stop = snapshot.alerts.find((alert) => alert.level === 'stop');
@@ -55,12 +83,16 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
   const { task, help } = snapshot;
   const [selectedId, setSelectedId] = useState<QueueId>(help?.status === 'notified' ? 'help' : 'wear');
   const step = task && nextCareStep[task.status];
+  const scenario = scenarioOf(snapshot);
+  const fatigue = scenario?.stopReason === 'fatigue' ? scenario : null;
+  // 疲累中止的待辦是回訪確認，不是重新配戴
+  const stepButton = fatigue && task?.status === 'accepted' ? '記錄回訪重點' : step?.button;
   const followupVisit = snapshot.sessions.find((item) => item.id === snapshot.followUpSessionId);
   const date = today(snapshot);
   const week = weekSummary(snapshot.sessions.filter((item) => item.date <= date), snapshot.plan, date);
   const queue = [
     ...(help ? [{ id: 'help' as const, title: '本人求助', state: help.status === 'accepted' ? '已接手' : '等待接手', actionable: help.status === 'notified', owner: help.recipient }] : []),
-    ...(task ? [{ id: 'wear' as const, title: '手環配戴確認', state: statusLabels[task.status], actionable: task.status !== 'closed', owner: task.owner }] : []),
+    ...(task ? [{ id: 'wear' as const, title: fatigue ? '回訪確認' : '手環配戴確認', state: statusLabels[task.status], actionable: task.status !== 'closed', owner: task.owner }] : []),
   ];
   const selected = queue.find((item) => item.id === selectedId) ?? queue[0];
   const waiting = queue.filter((item) => item.actionable).length;
@@ -105,8 +137,12 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
                   </ul>
                 </div>
               );
-            }) : <p className="status-message">{(() => {
-              const scenario = snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+            }) : fatigue ? (
+              <>
+                <p className="status-message">{fatigue.id} {stopPhrase(fatigue)}。尚未建立待辦，下次回訪請逐項確認。</p>
+                <RevisitChecklist session={fatigue} />
+              </>
+            ) : <p className="status-message">{(() => {
               const gap = scenario ? gapPhrase(scenario) : null;
               return gap ? `${gap}，原因待確認。目前尚未有回報，所以這裡沒有待辦。` : '目前沒有配戴回報或待接手的求助。';
             })()}</p>}
@@ -125,12 +161,11 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
           {selected?.id === 'wear' && task && (
             <section className="card task-card">
               <div className="section-header">
-                <CardTitle title="配戴確認待辦" icon="care" />
+                <CardTitle title={fatigue ? '回訪確認待辦' : '配戴確認待辦'} icon="care" />
                 <Badge tone={task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[task.status]}</Badge>
               </div>
               <div className="task-report"><small>本人回報</small><p>「{task.report}」</p></div>
-              {(() => {
-                const scenario = snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+              {fatigue ? <RevisitChecklist session={fatigue} /> : (() => {
                 const gap = scenario ? gapPhrase(scenario) : null;
                 return gap ? <p className="status-message">原始缺測仍在：{gap}，原因待確認。</p> : null;
               })()}
@@ -147,13 +182,15 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
                       <Icon name="info" size={18} />
                       <div>
                         <strong>確認的是已有的回訪結果</strong>
-                        <p>回訪場次 {followupVisit.id}・{displayTime(followupVisit.date)} {followupVisit.time}。依據：{followupVisit.gap ? `${gapPhrase(followupVisit)}，原因待確認。` : '這場沒有標成心跳缺測。'}</p>
+                        <p>回訪場次 {followupVisit.id}・{displayTime(followupVisit.date)} {followupVisit.time}。依據：{fatigue
+                          ? `${stopPhrase(followupVisit) ?? `完成 ${followupVisit.durationMinutes}／${followupVisit.targetMinutes} 分鐘`}，自評費力 ${followupVisit.rpe} 分。`
+                          : followupVisit.gap ? `${gapPhrase(followupVisit)}，原因待確認。` : '這場沒有標成心跳缺測。'}</p>
                       </div>
                     </div>
                   )}
                   <p className="muted">{progressSentence(task, true)}</p>
                   <button className="button button--primary" type="button" disabled={busy} onClick={() => void runAction({ role: 'care', action: step.action })}>
-                    {busy ? '送出中' : step.button}<Icon name="arrow" size={17} />
+                    {busy ? '送出中' : stepButton}<Icon name="arrow" size={17} />
                   </button>
                 </div>
               )}
@@ -204,9 +241,10 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
 
 const safetySteps = ['偵測', '提示停止', '通知指定人員', '真人接手', '紀錄與回診檢視'];
 
-function SafetyFlow({ alert }: { alert: SafetyAlert }) {
-  const reached = alert.level === 'stop' ? 5 : 4;
-  const steps = alert.level === 'stop' ? safetySteps : ['偵測', '提醒', '通知教練', '教練追蹤', '紀錄'];
+// 自述疲累中止交給居服員下次回訪；回訪完成前停在「通知居服員」
+function SafetyFlow({ alert, revisit }: { alert: SafetyAlert; revisit?: 'pending' | 'done' }) {
+  const reached = alert.level === 'stop' ? 5 : revisit === 'pending' ? 3 : 4;
+  const steps = alert.level === 'stop' ? safetySteps : revisit ? ['自述中止', '提醒', '通知居服員', '下次回訪確認', '紀錄'] : ['偵測', '提醒', '通知教練', '教練追蹤', '紀錄'];
   return (
     <ol className="safety-flow" aria-label="安全流程進度">
       {steps.map((step, index) => (
@@ -248,7 +286,8 @@ export function CareSafety({ snapshot, runAction, busy }: { snapshot: DemoSnapsh
             <CardTitle title={alert.title} detail={`${displayTime(alert.time)}・場次 ${alert.sessionId}`} icon={alert.level === 'stop' ? 'stop' : 'alert'} />
             <Badge tone={alert.level === 'stop' ? 'red' : 'amber'}>{alert.level === 'stop' ? '停止運動' : '留意'}</Badge>
           </div>
-          <SafetyFlow alert={alert} />
+          <SafetyFlow alert={alert} revisit={snapshot.sessions.find((item) => item.id === alert.sessionId)?.stopReason !== 'fatigue' ? undefined
+            : alert.sessionId === snapshot.scenarioSessionId && (snapshot.task?.status === 'followup' || snapshot.task?.status === 'closed') ? 'done' : 'pending'} />
           <dl className="fact-list">
             <div><dt>發生情形</dt><dd>{alert.detail}</dd></div>
             <div><dt>觸發規則</dt><dd>{alert.rule}</dd></div>
@@ -267,6 +306,7 @@ export function CareSafety({ snapshot, runAction, busy }: { snapshot: DemoSnapsh
               <tr><td>心率高於 {plan?.bpmCeiling ?? '—'}</td><td>畫面提示停止運動、直接通知</td><td>居服員</td></tr>
               <tr><td>本人按下求助</td><td>直接通知，不經 Agent 或存證</td><td>居服員；家屬依本人同意</td></tr>
               <tr><td>自覺費力 ≥ 7</td><td>提醒於下次訓練前了解</td><td>運動教練</td></tr>
+              <tr><td>自述喘或疲累而中止</td><td>提醒下次回訪優先確認呼吸與疲勞</td><td>居服員；同步家屬與教練</td></tr>
               <tr><td>心率資料缺測</td><td>標記缺口、不補值，建立待確認</td><td>居服員確認原因</td></tr>
             </tbody>
           </table>
@@ -454,7 +494,9 @@ export function CareService({ snapshot, busy, onLog }: {
   const minutes = sessions.reduce((sum, item) => sum + item.durationMinutes, 0);
   const rows = sessions.map((item) => {
     const alert = snapshot.alerts.find((entry) => entry.sessionId === item.id);
-    const event = alert ? alert.title : item.id === snapshot.scenarioSessionId && snapshot.task ? `配戴確認：${statusLabels[snapshot.task.status]}` : item.gap ? '心率缺測' : '';
+    const fatigue = item.stopReason === 'fatigue';
+    const care = item.id === snapshot.scenarioSessionId && snapshot.task ? `${fatigue ? '回訪確認' : '配戴確認'}：${statusLabels[snapshot.task.status]}` : '';
+    const event = fatigue ? ['自述疲累中止', care].filter(Boolean).join('・') : alert ? alert.title : care || (item.gap ? '心率缺測' : '');
     return [
       item.date, item.time, item.id, equipmentInfo[item.equipment].label, String(item.durationMinutes), String(item.targetMinutes),
       item.durationMinutes >= item.targetMinutes ? '達成' : '未達成', String(item.avgMets),
@@ -1192,6 +1234,7 @@ export function MedicalLedger({ snapshot, session, verify, review, busy, onSelec
         <dl className="fact-list">
           <div><dt>來源</dt><dd>{session.source || '來源未提供'}</dd></div>
           <div><dt>缺測</dt><dd>{gapPhrase(session) ? `${gapPhrase(session)}，原因待確認` : '這場沒有標成心跳缺測'}</dd></div>
+          {stopPhrase(session) && <div><dt>中止</dt><dd>{stopPhrase(session)}{session.selfReport ? `；本人表示：「${session.selfReport}」` : ''}</dd></div>}
           <div><dt>更正</dt><dd>{snapshot.versions.length > 1 ? `初始版本之後還有 ${snapshot.versions.length - 1} 筆` : '目前只有初始版本'}</dd></div>
         </dl>
       </section>

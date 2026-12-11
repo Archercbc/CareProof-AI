@@ -55,6 +55,10 @@ export type Session = {
   after: Vitals | null;
   strength: StrengthSet[];
   stoppedEarly: boolean;
+  // 提早停止的原因：heart-rate 為心率超過上限，fatigue 為長輩自述疲累或喘
+  stopReason?: 'heart-rate' | 'fatigue' | null;
+  // 長輩當下說的話（設備語音或居服員記錄），原文保留不改寫
+  selfReport?: string | null;
 };
 
 // 居服員登錄的一場。心率留空代表整場缺測，不由系統補值
@@ -172,7 +176,7 @@ export type Version = {
 export type DemoSnapshot = {
   person: { name: string; age: number; id: string; heightCm: number; condition: string };
   scenarioSessionId: string;
-  // 家屬週報截至原始情境日或最新登錄日，與最後選取的場次分開。
+  // 家屬週報使用最後納入報表的運動日期，與最後選取的場次分開。
   familyReportThrough: string;
   familyCanViewCareStatus?: boolean;
   // 版本查驗固定比對的場次。和 scenarioSessionId 分開，避免新登錄場次蓋掉版本所屬場次。
