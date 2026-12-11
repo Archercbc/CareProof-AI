@@ -93,10 +93,13 @@ export function CaseDirectory({ account, demoSwitch, onSwitch, onSignOut, onUnau
           ) : (
             <ul className="case-list" aria-label="已授權的長輩">
               {cases.map((person) => <li key={person.id}>
-                <button className="card case-list__person" type="button" onClick={() => onOpen(person.id)}>
-                  <span className="team-avatar"><Icon name="elder" size={24} /></span>
+                <button className={`card case-list__person${person.pendingHelp ? ' case-list__person--urgent' : ''}`}
+                  type="button" onClick={() => onOpen(person.id)}>
+                  <span className="team-avatar"><Icon name={person.pendingHelp ? 'help' : 'elder'} size={24} /></span>
                   <span><strong>{person.name}</strong><small>{person.age} 歲・{person.id}</small></span>
-                  <span className="case-list__open">查看個案<Icon name="arrow" size={17} /></span>
+                  <span className="case-list__open" aria-live="polite">
+                    {person.pendingHelp ? '求助待接手' : '查看個案'}<Icon name="arrow" size={17} />
+                  </span>
                 </button>
               </li>)}
             </ul>

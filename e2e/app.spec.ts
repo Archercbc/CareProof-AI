@@ -208,6 +208,30 @@ test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到�
   }
 });
 
+test('居服員在名單看到新求助，接手後標記消失', async ({ page, browser, baseURL }) => {
+  await signIn(page, 'care');
+  const card = caseList(page).getByRole('button', { name: /王奶奶/ });
+  await expect(card).not.toContainText('求助待接手');
+  const elder = await browser.newPage({ baseURL });
+  try {
+    await signIn(elder, 'elder');
+    await elder.getByRole('button', { name: '我需要幫忙' }).click();
+    await expect(elder.getByText('通知已送出，等待接手')).toBeVisible();
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(card).toContainText('求助待接手');
+    await card.click();
+    const accept = page.getByRole('button', { name: '接手求助', exact: true });
+    await accept.click();
+    await expect(accept).toHaveCount(0);
+    await mainNav(page).getByRole('button', { name: '服務個案', exact: true }).click();
+    await expect(card).toBeVisible();
+    await expect(card).not.toContainText('求助待接手');
+  } finally {
+    await elder.close();
+  }
+});
+
 // 不讓 expect 把整個檔案內容或金鑰印進報告，所以只斷言布林值
 test('建置產物裡沒有 secret key', () => {
   const assets = fileURLToPath(new URL('../backend/public/assets', import.meta.url));

@@ -5,18 +5,27 @@ import type { Db } from './db.js';
 export type StoredInvite = Omit<Invite, 'code'> & { codeDigest: string };
 export type ResolveAccount = (accountId: string) => DirectoryAccount | undefined;
 
-export function listSharedCases(db: Db, accountId: string, institution: string, at: string) {
-  return db.query<CaseSummary>(
-    `select c.id, c.name, c.age
-     from cases c join case_state s on s.case_id = c.id
-     where c.name is not null and c.age is not null and exists (
-       select 1 from access_links l join profiles p on p.id = l.account_id
-       where l.case_id = c.id and p.id = $1 and p.organization = $2
+export async function listSharedCases(db: Db, accountId: string, institution: string, at: string) {
+  // 和 findActiveLink 一樣，每案只採用最新一筆有效授權。
+  const rows = await db.query<CaseSummary & { pending_help: boolean }>(
+    `with active_links as (
+       select distinct on (l.case_id) l.case_id, l.scopes, p.role
+       from access_links l join profiles p on p.id = l.account_id
+       where p.id = $1 and p.organization = $2
          and p.role in ('care', 'coach', 'medical') and l.revoked_at is null
          and l.expires_at::timestamptz > $3::timestamptz
-     ) order by c.id`,
+       order by l.case_id, l.seq desc
+     )
+     select c.id, c.name, c.age, h.case_id is not null as pending_help
+     from cases c join case_state s on s.case_id = c.id
+     join active_links l on l.case_id = c.id
+     left join help_requests h on h.case_id = c.id and h.status = 'notified'
+       and l.role = 'care' and 'care-workflow' = any(l.scopes)
+     where c.name is not null and c.age is not null
+     order by pending_help desc, c.id`,
     [accountId, institution, at],
   );
+  return rows.map(({ pending_help, ...card }): CaseSummary => pending_help ? { ...card, pendingHelp: true } : card);
 }
 
 type Row = Record<string, unknown>;

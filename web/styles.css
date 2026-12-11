@@ -314,6 +314,9 @@ button:focus:not(:focus-visible) { outline: none; }
 .case-list__person strong { font-size: 22px; }
 .case-list__person small { margin-top: 4px; color: var(--muted); font-size: 15px; }
 .case-list__open { display: inline-flex; gap: 6px; align-items: center; color: var(--teal-dark); font-weight: 700; }
+.case-list__person--urgent { border-color: var(--red); background: #fbefe9; }
+.case-list__person--urgent .team-avatar { color: var(--red); background: var(--red-light); }
+.case-list__person--urgent .case-list__open { color: var(--red); }
 .case-list__invite { margin-top: 24px; }
 .case-list__invite summary { width: fit-content; cursor: pointer; color: var(--teal-dark); font-weight: 700; }
 .case-list__invite form { max-width: 360px; margin-top: 12px; }
@@ -379,6 +382,7 @@ button:focus:not(:focus-visible) { outline: none; }
   .wordmark strong { font-size: 21px; }
   .wordmark small { font-size: 10px; }
   .suite-main { width: calc(100% - 24px); padding-top: 20px; }
+  .case-list__person { gap: 8px; padding-inline: 12px; }
   .dashboard-stack, .dashboard-column, .dashboard-grid, .report-grid, .team-grid { gap: 13px; }
   .dashboard-grid--daily { grid-template-columns: minmax(0, 1fr); }
   .dashboard-hero { min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(0, .35fr); gap: 3px; padding: 17px 15px; border-radius: 13px; }

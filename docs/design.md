@@ -65,7 +65,7 @@ flowchart LR
 | `GET /api/health` | 回報服務是否運作。 |
 | `GET /api/auth/session` | 回這個 token 對應的帳號。 |
 | `GET /api/auth/demo-switch` | 回報展示模式的切換角色是否開啟。 |
-| `GET /api/cases` | 依登入的專業人員與有效授權列出長輩的編號、姓名與年齡。選卡後的個案請求帶入 `caseId`，後端再次檢查授權。 |
+| `GET /api/cases` | 依登入的專業人員與有效授權列出長輩的編號、姓名與年齡。只有具照護工作權限的居服員會看到「求助待接手」標記及優先排序，接手後標記消失。選卡後的個案請求帶入 `caseId`，後端再次檢查授權。 |
 | `GET /api/relationships` | 讀取該帳號可查的個案關係與資料分享狀態。 |
 | `POST /api/relationships/invite`、`POST /api/relationships/accept`、`POST /api/relationships/revoke`、`POST /api/relationships/notifications` | 建立邀請、驗證指定接收人、撤回分享、設定家屬的站內通知。 |
 | `POST /api/sessions` | 居服員登錄運動場次，需有效的照護工作授權。 |

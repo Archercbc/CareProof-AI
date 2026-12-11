@@ -99,9 +99,13 @@ async function rosterFixture(t: TestContext, now = Date.now) {
   return api;
 }
 
-async function caseIds(client: Client) {
+async function caseCards(client: Client) {
   const { cases } = await client.request<{ cases: CaseSummary[] }>('/cases');
-  return cases.map((item) => item.id);
+  return cases;
+}
+
+async function caseIds(client: Client) {
+  return (await caseCards(client)).map((item) => item.id);
 }
 
 async function invite(elder: Client, accountId: string, days: ShareDays = 7) {
@@ -230,7 +234,7 @@ test('內文上限 8192 位元組：剛好可以、多一個位元組被拒、Co
   assert.equal((await post(jsonOfSize(9000), { 'Content-Length': '10' })).status, 413);
 });
 
-test('內文超過上限就中止讀取：永遠不結束的串流回 413，而且只讀了有限幾塊', { timeout: 2000 }, async (t) => {
+test('內文超過上限就中止讀取', async (t) => {
   const api = await fixture(t);
   const chunk = new Uint8Array(1024).fill(97);
   let pulls = 0;
@@ -243,15 +247,18 @@ test('內文超過上限就中止讀取：永遠不結束的串流回 413，而�
       else controller.enqueue(chunk);
     },
   });
-  const response = await api.send('/relationships/notifications', {
-    method: 'POST',
-    headers: { ...bearer('test:' + authUserOf('family')), ...jsonHeaders },
-    body: endless,
-    duplex: 'half',
+  // 只計算處理串流的時間，避免 PGlite 建庫與載入示範資料占用時限。
+  await t.test('永遠不結束的串流回 413，而且只讀了有限幾塊', { timeout: 2000 }, async () => {
+    const response = await api.send('/relationships/notifications', {
+      method: 'POST',
+      headers: { ...bearer('test:' + authUserOf('family')), ...jsonHeaders },
+      body: endless,
+      duplex: 'half',
+    });
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: '請縮短輸入內容。' } satisfies ApiError);
+    assert(pulls <= 12, '讀了 ' + pulls + ' 塊');
   });
-  assert.equal(response.status, 413);
-  assert.deepEqual(await response.json(), { error: '請縮短輸入內容。' } satisfies ApiError);
-  assert(pulls <= 12, '讀了 ' + pulls + ' 塊');
 });
 
 test('once：並行呼叫兩次只執行一次，成功後不再執行', async () => {
@@ -448,6 +455,7 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   assert.equal(revoke.links.find((item) => item.id === link.id)?.status, 'revoked');
   const denied = await medical.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
   assert.match(denied.error, /分享已撤回/);
+  assert.deepEqual(await medical.request<ApiError>('/relationships?caseId=CP-001', undefined, 403), denied);
   await medical.request<ApiError>('/demo', undefined, 403);
 });
 
@@ -470,6 +478,7 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   const renewed = await api.login('medical');
   const expired = await renewed.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
   assert.match(expired.error, /分享已過期/);
+  assert.deepEqual(await renewed.request<ApiError>('/relationships?caseId=CP-001', undefined, 403), expired);
   await renewed.request<ApiError>('/demo', undefined, 403);
   assert.deepEqual(await caseIds(renewed), ['CP-003', 'CP-004']);
   time += 30 * day;
@@ -503,6 +512,68 @@ test('專業帳號只收到可開啟的長輩卡片，未授權者不得查閱�
       await client.request<ApiError>('/relationships?caseId=' + id, undefined, 403);
     }
   }
+});
+
+test('求助名單只置頂待接手的卡片，同類依編號排序，接手後恢復原狀', async (t) => {
+  const api = await rosterFixture(t);
+  const care = await api.login('care');
+  const original = await caseCards(care);
+  const [first, second, third] = original;
+  // 示範登入的長輩本人只對應 CP-001，其他個案透過各自的工作流程發出求助。
+  for (const caseId of ['CP-003', 'CP-002']) {
+    const demo = await createDemo({ db: api.db, now: Date.now, caseId });
+    await demo.apply({ role: 'elder', action: 'help' });
+  }
+  assert.deepEqual(await caseCards(care), [
+    { ...second, pendingHelp: true }, { ...third, pendingHelp: true }, first,
+  ]);
+  const accept = { role: 'care', action: 'accept-help' };
+  await care.request('/actions?caseId=CP-002', accept);
+  assert.deepEqual(await caseCards(care), [{ ...third, pendingHelp: true }, first, second]);
+  await care.request('/actions?caseId=CP-003', accept);
+  assert.deepEqual(await caseCards(care), original);
+});
+
+test('求助名單不向教練、醫療或缺少照護工作授權的居服員透露欄位或排序', async (t) => {
+  const api = await rosterFixture(t);
+  const care = await api.login('care');
+  const coach = await api.login('coach');
+  const medical = await api.login('medical');
+  await connect(await api.login('elder'), medical);
+  const original = await caseCards(care);
+  const coachCards = await caseCards(coach);
+  const medicalCards = await caseCards(medical);
+  // 即使其他角色的連結誤含照護工作範圍，仍須檢查角色。
+  await api.db.query(`update access_links set scopes = array_append(scopes, 'care-workflow')
+    where account_id in ('coach', 'medical')`);
+  for (const caseId of ['CP-002', 'CP-003']) {
+    const demo = await createDemo({ db: api.db, now: Date.now, caseId });
+    await demo.apply({ role: 'elder', action: 'help' });
+  }
+  assert.deepEqual(await caseCards(coach), coachCards);
+  assert.deepEqual(await caseCards(medical), medicalCards);
+  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003', 'CP-001']);
+  await api.db.query(`update access_links set scopes = array_remove(scopes, 'care-workflow')
+    where account_id = 'care'`);
+  assert.deepEqual(await caseCards(care), original);
+  await care.request('/actions?caseId=CP-002', { role: 'care', action: 'accept-help' }, 403);
+});
+
+test('求助名單在授權撤回或到期時移除仍待接手的個案', async (t) => {
+  let time = Date.parse('2026-12-06T14:00:00+08:00');
+  const api = await rosterFixture(t, () => time);
+  const care = await api.login('care');
+  const elder = await api.login('elder');
+  const link = (await elder.relationships()).links.find((item) => item.account.id === 'care');
+  assert(link);
+  await elder.action({ role: 'elder', action: 'help' });
+  assert.equal((await caseCards(care))[0].pendingHelp, true);
+  await elder.request('/relationships/revoke', { linkId: link.id });
+  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003']);
+  await connect(elder, care);
+  assert.equal((await caseCards(care))[0].pendingHelp, true);
+  time += 7 * day;
+  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003']);
 });
 
 test('個案的照護關係、醫療查驗與具名查閱紀錄各自獨立', async (t) => {

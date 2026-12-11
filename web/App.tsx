@@ -180,6 +180,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
+  const mounted = useRef(false);
   const mutationInProgress = useRef(false);
   const workspace = useRef<HTMLElement>(null);
 
@@ -207,9 +208,14 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const loadWorkspace = useCallback(async () => {
     if (mutationInProgress.current) return;
     const turn = ++sequence.current;
+    // 同案的任何一輪讀取被拒都要立即退出。切案後，舊工作區的回應才可以忽略。
+    function checkAccess(problem: unknown): never {
+      if (caseId && mounted.current && handleAccessError(problem)) ++sequence.current;
+      throw problem;
+    }
     const [data, relationships] = await Promise.allSettled([
-      request<AuthorizedSnapshot>(casePath('/api/demo', caseId)),
-      request<RelationshipView>(casePath('/api/relationships', caseId)),
+      request<AuthorizedSnapshot>(casePath('/api/demo', caseId)).catch(checkAccess),
+      request<RelationshipView>(casePath('/api/relationships', caseId)).catch(checkAccess),
     ]);
     if (turn !== sequence.current) return;
     setTeam(relationships.status === 'fulfilled' ? relationships.value : undefined);
@@ -228,12 +234,14 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   }, [caseId]);
 
   useEffect(() => {
+    mounted.current = true;
     void loadWorkspace();
     const refreshOnReturn = () => { if (document.visibilityState === 'visible') void loadWorkspace(); };
     const interval = window.setInterval(refreshOnReturn, 15_000);
     window.addEventListener('focus', refreshOnReturn);
     document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
+      mounted.current = false;
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸載時要對「當下」的 sequence 加一，讓還在飛的載入結果被丟棄；先存變數就拿不到最新值
       ++sequence.current;
       window.clearInterval(interval);
@@ -245,12 +253,15 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   async function perform<T>(operation: () => Promise<T>) {
     if (mutationInProgress.current) return undefined;
     mutationInProgress.current = true;
-    ++sequence.current;
+    const turn = ++sequence.current;
     setBusy(true);
     setError('');
     try {
-      return await operation();
+      const result = await operation();
+      return turn === sequence.current ? result : undefined;
     } catch (problem) {
+      // 切換個案會卸載舊工作區，舊操作不得重新查詢或關閉目前的個案。
+      if (turn !== sequence.current) return undefined;
       if (!(problem instanceof RequestError && problem.status === 401 && handleAccessError(problem))) {
         setError(problemText(problem));
         if (problem instanceof RequestError && problem.status === 403) {

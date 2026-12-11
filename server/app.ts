@@ -258,7 +258,7 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
     const link = owner ? null : await access.activeLink(account.id);
     if (!owner && !link) {
       // 選案後授權失效時，只向原接收人說明自己的分享狀態。
-      if (ids.length && url.pathname === '/api/demo') {
+      if (ids.length && (url.pathname === '/api/demo' || url.pathname === '/api/relationships')) {
         const previous = (await access.relationships(account)).links[0];
         if (previous?.status === 'revoked') throw new DemoError(403, '分享已撤回。若要再次查看，請長輩重新邀請。');
         if (previous?.status === 'expired') throw new DemoError(403, '分享已過期。請長輩重新建立邀請。');
