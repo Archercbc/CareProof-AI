@@ -8,6 +8,7 @@ import {
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
 import { DemoError } from './demo.js';
+import { readPushUsers } from './push-auth.js';
 
 export const defaultCaseId = 'CP-001';
 const inviteLifetime = 15 * 60 * 1000;
@@ -99,7 +100,7 @@ export async function initialLinks(db: Db, caseId: string, now: number, accountI
     });
 }
 
-export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId) {
+export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId, authDb = db) {
   // 啟動時不寫入任何資料：示範資料與帳號由 npm run db:seed 建立
   if (!(await listProfiles(db)).some(({ id }) => id === ownerId)) {
     throw new Error(`profiles 裡沒有個案本人（id = ${ownerId}）的帳號；請先執行 npm run db:seed。`);
@@ -111,6 +112,42 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
 
   function requireOwner(account: Account) {
     if (!isOwner(account)) throw new DemoError(403, '只有個案本人可以管理分享授權。');
+  }
+
+  // Supabase 可用相同 UUID 重建帳號。比對建立時間到微秒，舊畫面不得把同意套到新帳號。
+  async function checkReminderAccounts(conn: Db, familyId?: string) {
+    const rows = await conn.query<{ id: string; elder: string; family: string; bound: string }>(
+      `select l.id, e.auth_user_id as elder, f.auth_user_id as family,
+         (extract(epoch from l.reminder_bound_at) * 1000000)::bigint::text as bound
+       from access_links l join profiles f on f.id = l.account_id join profiles e on e.id = $2
+       where l.case_id = $1 and f.role = 'family' and e.role = 'elder'
+         and l.revoked_at is null and ($3::text is null or f.id = $3)`, [caseId, ownerId, familyId ?? null]);
+    if (!rows.length) return false;
+    const users = await readPushUsers(authDb === db ? conn : authDb, rows.flatMap(({ elder, family }) => [elder, family]))
+      .catch(() => null);
+    // 無法查核時仍須讓長輩檢視與撤回既有分享，但不讀寫提醒或新增同意。
+    if (!users) {
+      if (conn !== db) throw new DemoError(503, '暫時無法確認提醒帳號，請稍後再試。');
+      return false;
+    }
+    let valid = true;
+    for (const row of rows) {
+      const elder = users.get(row.elder);
+      const family = users.get(row.family);
+      if (!elder || !family) {
+        valid = false;
+        continue;
+      }
+      if (BigInt(elder) <= BigInt(row.bound) && BigInt(family) <= BigInt(row.bound)) continue;
+      valid = false;
+      if (conn === db) {
+        // 只更新仍屬於這個舊身分的列。若同時有兩人重讀，第二次更新會找不到舊識別碼。
+        await db.query(`update access_links set scopes = array_remove(scopes, 'reminder-manage'),
+          id = gen_random_uuid()::text, reminder_bound_at = clock_timestamp()
+          where case_id = $1 and id = $2 and revoked_at is null`, [caseId, row.id]);
+      }
+    }
+    return valid;
   }
 
   const mutate = <T>(fn: (tx: Db, links: Link[], invites: StoredInvite[], directory: Directory) => Promise<T>) =>
@@ -182,6 +219,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
   }
 
   async function relationships(account: Account, issued?: { id: string; code: string }) {
+    if (caseId === defaultCaseId && (isOwner(account) || account.role === 'family')) {
+      await checkReminderAccounts(db, isOwner(account) ? undefined : account.id);
+    }
     const directory = await readDirectory(db);
     return buildView(
       await listLinks(db, caseId, directory.find), await listInvites(db, caseId, directory.find), account, directory, issued,
@@ -268,6 +308,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       if (!link || link.account.role !== 'family' || findActiveLink(links, directory, link.account.id) !== link) {
         throw new DemoError(404, '找不到有效的家屬授權。');
       }
+      if (enabled && !await checkReminderAccounts(tx, link.account.id)) {
+        throw new DemoError(403, '帳號已變更或停用，請重新確認照護關係。');
+      }
       link.scopes = link.scopes.filter((scope) => scope !== 'reminder-manage');
       if (enabled) link.scopes.push('reminder-manage');
       // 換綁或變更角色會同時換掉連結識別碼，舊畫面的同意不能套用到新身分。
@@ -287,7 +330,8 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
         `select e.id, e.auth_user_id as "authUserId" from profiles e, profiles f
          where e.id = $1 and e.role = 'elder' and f.id = $2 and f.auth_user_id = $3 and f.role = 'family'
          for update of e for share of f`, [ownerId, account.id, authUserId]);
-      if (!owner || !await hasScopeIn(tx, account.id, 'reminder-manage')) throw denied();
+      if (!owner || !await hasScopeIn(tx, account.id, 'reminder-manage')
+        || !await checkReminderAccounts(tx, account.id)) throw denied();
       return operation(tx, owner);
     });
   }

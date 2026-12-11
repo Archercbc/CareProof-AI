@@ -96,7 +96,7 @@ npm run dev
 | `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` | 前端用，與上面的 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY` 相同，建置時打包進前端。 |
 | `CAREPROOF_DEMO_SWITCH` | 設成 `off` 關掉展示模式的切換角色；其他值或不設為開啟。 |
 | `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT` | 手機推播選用。正式環境用伺服器祕密管理服務保存金鑰，聯絡資訊填維運者的 HTTPS 網址或 mailto 信箱。私鑰不可放入前端。 |
-| `PUSH_AUTH_DATABASE_URL` | 推播預設透過 `DATABASE_URL` 查詢 Supabase Auth。若個案庫與 Auth 分開，請另設此後端連線，僅需讀取 `auth.users` 的 `id`、`created_at`、`deleted_at`、`banned_until`。本機 PGlite 模式可用 `npm run db:env -- --pglite` 產生新檔。既有環境可在 `.env.local` 手動補上這個變數。 |
+| `PUSH_AUTH_DATABASE_URL` | 家屬協助提醒和手機推播預設透過 `DATABASE_URL` 查核 Supabase Auth 帳號與建立時間，避免帳號刪除重建後沿用舊授權。若使用 PGlite 或個案庫與 Auth 分開，請另設此後端連線，僅需讀取 `auth.users` 的 `id`、`created_at`、`deleted_at`、`banned_until`。本機 PGlite 模式可用 `npm run db:env -- --pglite` 產生新檔。既有環境可在 `.env.local` 手動補上這個變數。 |
 | `SEED_PASSWORD` | seed 建立展示帳號用的密碼。本機不設時用下表的展示密碼。 |
 | `SEED_ALLOW_REMOTE` | `SUPABASE_URL` 或 `DATABASE_URL` 不是本機時，設成 `1` 才允許執行 seed。 |
 

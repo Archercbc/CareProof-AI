@@ -231,7 +231,7 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     routes.set(method + ' /api' + path, handler);
   };
   const defaultDemo = await createDemo({ db, now, caseId: defaultCaseId });
-  const defaultAccess = await createAccess(db, now, defaultCaseId);
+  const defaultAccess = await createAccess(db, now, defaultCaseId, pushAuthDb);
 
   // 沒有 token、token 無效、或 token 對不到 profiles 的人都是 null；驗證服務連不上無法判斷，回 503，不放行
   async function findIdentity(request: Request) {

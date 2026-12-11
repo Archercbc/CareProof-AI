@@ -317,19 +317,38 @@ export function ElderBody({ snapshot }: { snapshot: DemoSnapshot }) {
   );
 }
 
-export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }: {
+export function FamilyOverview({ snapshot, notifications, onOpenTeam }: {
   snapshot: DemoSnapshot;
-  session?: Session;
-  notifications: boolean;
+  notifications?: boolean;
   onOpenTeam: () => void;
 }) {
-  if (!session) return (
-    <section className="card"><CardTitle title="等待共享授權" icon="shield" /><p className="status-message">照護摘要會在長輩開放家屬查看後顯示。</p></section>
-  );
   const today = snapshot.familyReportThrough;
   const sessions = latestFirst(upTo(snapshot.sessions, today));
   const latest = sessions[0];
-  if (!latest) return <section className="card empty-state" role="status">目前沒有可整理的運動紀錄。</section>;
+  const { familyCanViewCareStatus, task, help } = snapshot;
+  const careCard = (
+    <section className="card">
+      <div className="section-header">
+        <CardTitle title={familyCanViewCareStatus ? '照護進度' : '求助通知'} icon="care" />
+        {familyCanViewCareStatus && task && <Badge tone={task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[task.status]}</Badge>}
+      </div>
+      {familyCanViewCareStatus && <p className="status-message">{task || latest?.gap
+        ? progressSentence(task, Boolean(latest?.gap)) : '目前沒有待確認的配戴回報。'}</p>}
+      <div className="family-help">
+        <Icon name="help" size={18} />
+        <span>{help ? help.status === 'accepted' ? '求助已有照護人員接手。' : '求助通知已送出，等待照護人員接手。'
+          : notifications === undefined ? '暫時無法確認求助通知設定。'
+          : notifications ? '目前沒有求助。' : '你目前未開啟求助通知。'}</span>
+        {!help && notifications === false && <button type="button" className="text-button" onClick={onOpenTeam}>開啟通知<Icon name="arrow" size={16} /></button>}
+      </div>
+    </section>
+  );
+  if (!latest) return (
+    <div className="dashboard-stack">
+      <header className="suite-heading"><h1>{snapshot.person.name}的近況</h1></header>
+      {careCard}
+    </div>
+  );
   const week = weekSummary(sessions, snapshot.plan, today);
   const days = weeklyActivity(sessions, today);
   const attention = [
@@ -357,7 +376,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
 
       <div className="dashboard-grid dashboard-grid--daily">
         <section className="card">
-          <CardTitle title="需要留意的事" detail="缺測和照護進度分開看" icon="alert" />
+          <CardTitle title="需要留意的事" detail={familyCanViewCareStatus ? '缺測和照護進度分開看' : undefined} icon="alert" />
           {attention.length ? (
             <ul className="attention-list">
               {attention.map((item) => (
@@ -369,20 +388,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
           ) : <p className="status-message">目前沒有需要留意的事。</p>}
         </section>
 
-        <section className="card">
-          <div className="section-header">
-            <CardTitle title="照護進度" icon="care" />
-            {snapshot.task && <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>}
-          </div>
-          <p className="status-message">{progressSentence(snapshot.task, Boolean(latest.gap))}</p>
-          <div className="family-help">
-            <Icon name="help" size={18} />
-            <span>{!notifications ? '你目前未開啟求助通知。' : snapshot.help
-              ? snapshot.help.status === 'accepted' ? '求助已有照護人員接手。' : '求助通知已送出，等待照護人員接手。'
-              : '目前沒有求助。'}</span>
-            {!notifications && <button type="button" className="text-button" onClick={onOpenTeam}>開啟通知<Icon name="arrow" size={16} /></button>}
-          </div>
-        </section>
+        {careCard}
 
         <section className="card">
           <div className="section-header">

@@ -174,6 +174,7 @@ export type DemoSnapshot = {
   scenarioSessionId: string;
   // 家屬週報截至原始情境日或最新登錄日，與最後選取的場次分開。
   familyReportThrough: string;
+  familyCanViewCareStatus?: boolean;
   // 版本查驗固定比對的場次。和 scenarioSessionId 分開，避免新登錄場次蓋掉版本所屬場次。
   versionSessionId: string;
   followUpSessionId: string;

@@ -46,6 +46,9 @@ async function fixture(t: TestContext, now?: () => number, db?: Db, push?: Param
   const store = db ?? await openTestDb(t);
   // 後端啟動不再種子：先照 npm run db:seed 的方式種子（已有就不動）
   await seedCase(store, now ?? Date.now);
+  if (!push && !(await store.query("select 1 where to_regclass('auth.users') is not null")).length) {
+    await seedPushUsers(store);
+  }
   const { authenticator, control } = fakeAuthenticator();
   const app = await createApp({ db: store, authenticator, now, push });
   // 沒有 HTTP server 可關；留著讓「關掉再重建」的測試維持原本的寫法
@@ -332,6 +335,42 @@ test('換綁或變更角色會撤銷提醒管理，改回原帳號也不會自�
   await family.request(path, undefined, 403);
   await grant();
   assert.deepEqual((await elder.request<{ reminders: Reminder[] }>('/reminders')).reminders, previous);
+});
+
+test('任一方的 Auth 帳號以相同 UUID 重建時，舊提醒授權不能沿用', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const path = '/family/reminders';
+  const previous = (await family.request<{ reminders: Reminder[] }>(path)).reminders;
+  for (const role of ['family', 'elder'] as const) {
+    const oldLink = (await family.relationships()).links[0];
+    await api.db.exec("update access_links set reminder_bound_at = clock_timestamp() - interval '1 second' where account_id = 'family'");
+    await api.db.query('delete from auth.users where id = $1', [authUserOf(role)]);
+    await api.db.query('insert into auth.users (id, created_at) values ($1, clock_timestamp())', [authUserOf(role)]);
+    await family.request(path, undefined, 403);
+    await family.request(path, { previous, reminders: [] }, 403);
+    const link = (await elder.relationships()).links.find((item) => item.account.id === 'family')!;
+    assert(!link.scopes.includes('reminder-manage'));
+    assert.notEqual(link.id, oldLink.id);
+    await elder.request('/relationships/reminders', { linkId: oldLink.id, enabled: true }, 404);
+    await elder.request('/relationships/reminders', { linkId: link.id, enabled: true });
+    assert.deepEqual((await family.request<{ reminders: Reminder[] }>(path)).reminders, previous);
+  }
+});
+
+test('Auth 暫時無法查核時仍可撤權，但家屬不能讀寫提醒，長輩不能誤開新權限', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  await api.db.exec('alter table auth.users rename to unavailable_users');
+  const linkId = (await family.relationships()).links[0].id;
+  await family.request('/family/reminders', undefined, 503);
+  await family.request('/family/reminders', { previous: [], reminders: [] }, 503);
+  await elder.request('/relationships/reminders', { linkId, enabled: false });
+  await elder.request('/relationships/reminders', { linkId, enabled: true }, 503);
+  await family.request('/family/reminders', undefined, 403);
+  await elder.request('/reminders');
 });
 
 test('家屬協助提醒在交易開始前被取消，舊畫面不能再改動長輩的時程', async (t) => {
@@ -855,6 +894,9 @@ test('協助提醒不會額外開放運動週報或照護進度，混合兩類�
   await api.db.exec("update access_links set scopes = '{care-status,reminder-manage}' where account_id = 'family'");
   await family.request('/family/reminders');
   const careOnly = await family.snapshot();
+  assert.equal(careOnly.familyCanViewCareStatus, true);
+  assert.equal((await family.request<ChatResult>('/chat', { message: '照護進度' })).intent, 'status');
+  assert.equal((await family.request<ChatResult>('/chat', { message: '運動時間' })).intent, 'scope');
   assert.equal(careOnly.task?.status, 'pending');
   assert.equal(careOnly.familyReportThrough, '');
   assert.equal(careOnly.scenarioSessionId, '');
@@ -866,6 +908,8 @@ test('協助提醒不會額外開放運動週報或照護進度，混合兩類�
   assert.deepEqual(careOnly.alerts, []);
   await api.db.exec("update access_links set scopes = '{exercise-summary,reminder-manage}' where account_id = 'family'");
   const exerciseOnly = await family.snapshot();
+  assert.equal(exerciseOnly.familyCanViewCareStatus, false);
+  assert.equal((await family.request<ChatResult>('/chat', { message: '照護進度' })).intent, 'scope');
   assert.equal(exerciseOnly.sessions.length, 24);
   assert.equal(exerciseOnly.task, null);
   assert.deepEqual(exerciseOnly.agentLog, []);

@@ -357,7 +357,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} openReport={openReport} onOpened={closeReportPrompt} onOpenBasis={() => move('agents')} />;
       case 'elder-history': return <ElderHistory snapshot={snapshot} />;
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
-      case 'family-overview': return <FamilyOverview snapshot={snapshot} session={session} notifications={team?.links.some((link) => link.status === 'active' && link.notifications) ?? false} onOpenTeam={() => move('team')} />;
+      case 'family-overview': return <FamilyOverview snapshot={snapshot} notifications={team?.links.some((link) => link.status === 'active' && link.notifications)} onOpenTeam={() => move('team')} />;
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
       case 'family-reminders': return <FamilyReminders personName={snapshot.person.name}
         allowed={keepFamilyEditor && mayManage !== false ? undefined : mayManage}
@@ -430,13 +430,14 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
           {page !== 'team' && (caseState === 'ready' || keepFamilyEditor) && renderPage()}
         </div>
       </main>
-      {friendly && caseState === 'ready' && session && (
+      {friendly && caseState === 'ready' && snapshot && (session || snapshot.familyCanViewCareStatus) && (
         <Assistant
+          key={`${!!session}-${!!snapshot.familyCanViewCareStatus}`}
           isElder={role === 'elder'}
           open={chatOpen}
           setOpen={setChatOpen}
           onAccessLost={handleAccessError}
-          context={{ person: snapshot?.person.name ?? '', sessionId: session.id, when: `${session.date} ${session.time}` }}
+          context={{ person: snapshot.person.name, session, canViewCareStatus: snapshot.familyCanViewCareStatus }}
           onFollow={(intent) => {
             setChatOpen(false);
             if (intent === 'reminders' && role === 'elder') return move('elder-reminders');

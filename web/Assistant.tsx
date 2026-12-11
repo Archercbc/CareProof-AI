@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatResult } from '../shared/access.js';
+import type { Session } from '../shared/demo.js';
 import { Icon } from './icon';
 import { post, problemText } from './client';
 import './elder-chat.css';
 
 type Entry = { message: string; kind: 'helper' | 'mine'; intent?: ChatResult['intent'] };
-const starter: Entry = { kind: 'helper', message: '你好，我可以幫你查這場運動的完成情形、心率紀錄和照護進度。' };
-const familyPrompts = ['這次運動完成了嗎？', '為什麼心率有缺口？', '照護人員接手了嗎？'];
+const exercisePrompts = ['這次運動完成了嗎？', '為什麼心率有缺口？'];
 const elderPrompts = ['陪我聊聊', '我的提醒', '這次運動完成了嗎？', '照護進度'];
 const chatPrompts = ['今天很開心', '有點孤單', '幫我加油', '說個笑話'];
 const followLabel: Partial<Record<ChatResult['intent'], string>> = {
@@ -22,12 +22,14 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow, isEl
   isElder: boolean;
   setOpen: (value: boolean) => void;
   onAccessLost: (error: unknown) => boolean;
-  context: { person: string; sessionId: string; when: string };
+  context: { person: string; session?: Pick<Session, 'id' | 'date' | 'time'>; canViewCareStatus?: boolean };
   onFollow: (intent: ChatResult['intent']) => void;
 }) {
-  const [messages, setMessages] = useState<Entry[]>([isElder
-    ? { kind: 'helper', message: `${context.person}，今天過得怎麼樣？` }
-    : starter]);
+  const { person, session, canViewCareStatus } = context;
+  const topics = [session && '這場運動的完成情形、心率紀錄', canViewCareStatus && '照護進度'].filter(Boolean);
+  const [messages, setMessages] = useState<Entry[]>([{
+    kind: 'helper', message: isElder ? `${person}，今天過得怎麼樣？` : `你好，我可以幫你查${topics.join('和')}。`,
+  }]);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -35,7 +37,8 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow, isEl
   const history = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const scrollY = useRef(0);
-  const prompts = isElder ? (messages.at(-1)?.intent === 'chat' ? chatPrompts : elderPrompts) : familyPrompts;
+  const prompts = isElder ? (messages.at(-1)?.intent === 'chat' ? chatPrompts : elderPrompts)
+    : [...(session ? exercisePrompts : []), ...(canViewCareStatus ? ['照護人員接手了嗎？'] : [])];
 
   useEffect(() => {
     if (open && (!isElder || window.matchMedia('(pointer: fine)').matches)) input.current?.focus();
@@ -85,7 +88,8 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow, isEl
             <span className="chat-avatar"><Icon name="chat" size={22} /></span>
             <div>
               <h2 id="chat-title">照護小幫手</h2>
-              <p>{isElder ? '陪你聊天、查提醒和運動紀錄' : `正在查看 ${context.person}・${context.when}・${context.sessionId}`}</p>
+              <p>{isElder ? '陪你聊天、查提醒和運動紀錄' : session
+                ? `正在查看 ${person}・${session.date} ${session.time}・${session.id}` : `正在查看 ${person}的照護進度`}</p>
             </div>
             <button className="icon-button" type="button" aria-label="關閉照護小幫手" onClick={close}><Icon name="close" size={20} /></button>
           </header>

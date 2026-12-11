@@ -44,6 +44,7 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
     person: snapshot.person,
     scenarioSessionId: exercise ? snapshot.scenarioSessionId : '',
     familyReportThrough: exercise ? snapshot.familyReportThrough : '',
+    ...(family ? { familyCanViewCareStatus: basicStatus } : {}),
     versionSessionId: exercise ? snapshot.versionSessionId : '',
     followUpSessionId: owner || workflow || detail ? snapshot.followUpSessionId : '',
     sessions: visibleSessions,
@@ -118,6 +119,9 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     return { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
   }
   if (/進度|照護|回訪|待辦|接手|確認/.test(message)) {
+    if (snapshot.familyCanViewCareStatus === false) {
+      return { intent: 'scope', reply: '尚未取得查看照護進度的授權。' };
+    }
     if (!snapshot.task) {
       const current = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
       if (current?.gap) return { intent: 'status', reply: '有一段心跳沒收到，目前尚未有回報。原因仍待確認。' };
@@ -127,6 +131,9 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     return { intent: 'status', reply: statusReplies[snapshot.task.status] + (snapshot.task.status === 'accepted' && owner ? owner : '') };
   }
   if (/手環|配戴|回報|鬆掉|鬆了/.test(message)) {
+    if (snapshot.familyCanViewCareStatus === false) {
+      return { intent: 'scope', reply: '尚未取得查看照護進度的授權。' };
+    }
     return {
       intent: 'report',
       reply: owner
@@ -139,7 +146,12 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
   }
   if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白/.test(message)) {
     if (owner) return smallTalk(message, snapshot.person.name);
+    if (snapshot.familyCanViewCareStatus === false) return { intent: 'scope', reply: '我可以查運動紀錄和心跳紀錄的空白時段。' };
+    if (!link?.scopes.includes('exercise-summary')) return { intent: 'scope', reply: '我可以查照護人員的接手進度。' };
     return { intent: 'scope', reply: '我可以查運動紀錄、心跳紀錄的空白時段，以及照護人員的接手進度。你想查哪一項？' };
+  }
+  if (!owner && !link?.scopes.includes('exercise-summary')) {
+    return { intent: 'scope', reply: '尚未取得查看運動摘要的授權。' };
   }
   const session = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
   if (!session) return { intent: 'record', reply: '目前沒有可查閱的運動場次。' };
