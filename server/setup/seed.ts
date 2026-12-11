@@ -5,7 +5,7 @@ import { seedAccess } from '../db/access-store.js';
 import type { Db } from '../db/db.js';
 import { seedDemo } from '../db/demo-store.js';
 import { seedProfiles } from '../db/profile-store.js';
-import { initialState } from '../demo.js';
+import { demoCaseSeeds, initialState, seedForCase, storedCaseSeed } from '../demo.js';
 import {
   databaseTarget, isLocalDatabaseUrl, isLocalUrl, passwordSource, type PasswordFor, type SeedEnv,
 } from './auth-users.js';
@@ -21,13 +21,31 @@ export type SeedResult = { profiles: number; demo: boolean; access: boolean };
  * 順序固定：授權與具名紀錄的外鍵指向 profiles，所以 profiles 先，授權最後。
  */
 export async function seedCase(db: Db, now: () => number, caseId = defaultCaseId): Promise<SeedResult> {
-  const startedAt = now();
-  const createdAt = new Date(startedAt).toISOString();
   const profiles = await seedProfiles(db, demoProfiles);
-  const demo = await seedDemo(db, caseId, createdAt, initialState);
-  const links = await initialLinks(db, caseId, startedAt);
+  return { profiles, ...await seedCaseRecords(db, now(), caseId) };
+}
+
+async function seedCaseRecords(db: Db, startedAt: number, caseId: string) {
+  const createdAt = new Date(startedAt).toISOString();
+  const seed = seedForCase(caseId);
+  const demo = await seedDemo(db, caseId, createdAt, () => initialState(seed), seed.person);
+  // 舊版自訂 caseId 可能撞到新示範編號，初始化授權要跟已存的個案走。
+  const saved = demo ? seed : await storedCaseSeed(db, caseId);
+  const links = await initialLinks(db, caseId, startedAt, saved.sharedWith);
   const access = await seedAccess(db, caseId, createdAt, () => links);
-  return { profiles, demo, access };
+  return { demo, access };
+}
+
+export async function seedDemoCases(db: Db, now: () => number) {
+  const profiles = await seedProfiles(db, demoProfiles);
+  const totals = { profiles, demo: 0, access: 0 };
+  const startedAt = now();
+  for (const { person } of demoCaseSeeds) {
+    const seeded = await seedCaseRecords(db, startedAt, person.id);
+    totals.demo += Number(seeded.demo);
+    totals.access += Number(seeded.access);
+  }
+  return totals;
 }
 
 /** 解開 symlink；路徑還不存在時，解開它最近的已存在上層，再接回不存在的部分。 */

@@ -11,7 +11,7 @@ import { listProfiles } from '../db/profile-store.js';
 import { checkLogins, emailOf, ensureAuthUsers, passwordSource } from './auth-users.js';
 import { envFileMismatches, renderEnvFile, statusFailureMessage, writeEnvFile } from './env-file.js';
 import {
-  defaultPgliteDir, planReset, requireVar, seedCase, seedPreflight, supabaseHint,
+  defaultPgliteDir, planReset, requireVar, seedDemoCases, seedPreflight, supabaseHint,
 } from './seed.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -84,9 +84,8 @@ async function runSeed() {
 
   await withDb(async (db) => {
     await runMigrate(db);
-    const seeded = await seedCase(db, Date.now);
-    console.log(`profiles：新寫入 ${seeded.profiles} 筆；個案資料：${seeded.demo ? '已種子' : '已存在，沒有改動'}；`
-      + `授權：${seeded.access ? '已種子' : '已存在，沒有改動'}`);
+    const seeded = await seedDemoCases(db, Date.now);
+    console.log(`新建立 ${seeded.profiles} 筆帳號、${seeded.demo} 位長輩的示範資料、${seeded.access} 位長輩的初始授權。`);
   });
 
   const results = await ensureAuthUsers({ url, secretKey, passwordFor, profiles: demoProfiles });

@@ -107,15 +107,22 @@ async function writeRows(tx: Db, caseId: string, state: DemoState, base: Base) {
 /**
  * 空庫才種子：同一個交易內 ensureCase，再搶 case_state 的認領列；沒搶到就什麼都不寫。
  */
-export async function seedDemo(db: Db, caseId: string, createdAt: string, make: () => DemoState): Promise<boolean> {
+export async function seedDemo(
+  db: Db, caseId: string, createdAt: string, make: () => DemoState, person?: { id: string; name: string; age: number },
+): Promise<boolean> {
   return db.transaction(async (tx) => {
     await ensureCase(tx, caseId, createdAt);
     const state = make();
     const claimed = await tx.query(
-      'insert into case_state (case_id, salt, source_digest, focus_session_id) values ($1, $2, $3, $4) on conflict do nothing returning case_id',
-      [caseId, state.salt, state.sourceDigest, state.focusSessionId],
+      `insert into case_state (case_id, salt, source_digest, template_id, focus_session_id)
+       values ($1, $2, $3, $4, $5) on conflict do nothing returning case_id`,
+      [caseId, state.salt, state.sourceDigest, person?.id ?? 'CP-001', state.focusSessionId],
     );
     if (claimed.length === 0) return false;
+    if (person) {
+      await tx.query('update cases set name = coalesce(name, $2), age = coalesce(age, $3) where id = $1',
+        [caseId, person.name, person.age]);
+    }
     await writeRows(tx, caseId, state, emptyBase);
     return true;
   });

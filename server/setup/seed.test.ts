@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { demoProfiles } from '../access.js';
+import { seedDemo } from '../db/demo-store.js';
+import { migrate } from '../db/migrate.js';
 import { openTestDb } from '../db/testing.js';
+import { createDemo, initialState } from '../demo.js';
 import {
-  assertLocalSupabaseTarget, planReset, resolveResetDir, sameDatabase, seedCase, seedPreflight,
+  assertLocalSupabaseTarget, planReset, resolveResetDir, sameDatabase, seedCase, seedDemoCases, seedPreflight,
 } from './seed.js';
 
 const now = () => Date.parse('2026-12-09T08:00:00+08:00');
@@ -40,9 +43,50 @@ test('seedCase 重跑：什麼都不再寫，已有的資料不被改', async (t
 test('seedCase 的 caseId 參數：另一個個案各自種子', async (t) => {
   const db = await openTestDb(t);
   await seedCase(db, now);
-  assert.deepEqual(await seedCase(db, now, 'CP-002'), { profiles: 0, demo: true, access: true });
-  const [links] = await db.query<{ n: number }>(`select count(*) as n from access_links where case_id = 'CP-002'`);
+  assert.deepEqual(await seedCase(db, now, 'CP-TEST'), { profiles: 0, demo: true, access: true });
+  const [links] = await db.query<{ n: number }>(`select count(*) as n from access_links where case_id = 'CP-TEST'`);
   assert.equal(links.n, 3);
+});
+
+test('單案升級為四案時保留名單、個案資料與已撤回授權', async (t) => {
+  const db = await openTestDb(t);
+  await seedCase(db, now);
+  await db.query("update cases set name = '王女士' where id = 'CP-001'");
+  await db.query("update access_links set revoked_at = '2026-12-09T08:00:00+08:00' where case_id = 'CP-001' and account_id = 'coach'");
+  const [before] = await db.query("select source_digest from case_state where case_id = 'CP-001'");
+  assert.deepEqual(await seedDemoCases(db, now), { profiles: 0, demo: 3, access: 3 });
+  assert.deepEqual(await seedDemoCases(db, now), { profiles: 0, demo: 0, access: 0 });
+  const people = await db.query('select id, name, age from cases order by id');
+  assert.deepEqual(people, [
+    { id: 'CP-001', name: '王女士', age: 77 },
+    { id: 'CP-002', name: '陳伯伯', age: 81 },
+    { id: 'CP-003', name: '林阿姨', age: 72 },
+    { id: 'CP-004', name: '李爺爺', age: 79 },
+  ]);
+  const [after] = await db.query("select source_digest from case_state where case_id = 'CP-001'");
+  assert.deepEqual(after, before);
+  const [link] = await db.query("select revoked_at from access_links where case_id = 'CP-001' and account_id = 'coach'");
+  assert.equal(link.revoked_at, '2026-12-09T08:00:00+08:00');
+});
+
+test('升級舊版自訂編號的王奶奶複本時，沿用原始場次、姓名及初始授權', async (t) => {
+  const db = await openTestDb(t);
+  const caseId = 'CP-003'; // 新建的同號示範個案會分享給醫療人員
+  await seedDemo(db, caseId, new Date(now()).toISOString(), initialState);
+  // 模擬上版尚無個案資料欄位的資料庫，讓實際 migration 升級舊場次與版本。
+  await db.exec(`alter table cases drop column name, drop column age;
+    alter table case_state drop column template_id;
+    delete from supabase_migrations.schema_migrations where version = '20261209040000';`);
+  await migrate(db);
+  await seedDemoCases(db, now);
+  const demo = await createDemo({ db, caseId, now });
+  const { person, scenarioSessionId } = await demo.snapshot();
+  assert.equal(person.id, caseId);
+  assert.equal(person.name, '王奶奶');
+  assert.equal(scenarioSessionId, 'TSX-012');
+  assert.equal((await demo.verify({ role: 'elder', versionId: 'v1', mode: 'original' })).sourceValid, true);
+  const links = await db.query<{ account_id: string }>('select account_id from access_links where case_id = $1 order by seq desc', [caseId]);
+  assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach']);
 });
 
 test('resolveResetDir：repo 根目錄之下的資料目錄可以', () => {

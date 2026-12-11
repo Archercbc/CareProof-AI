@@ -1,6 +1,10 @@
 import type { ApiError } from '../shared/demo.js';
 import { accessToken } from './supabase';
 
+export function casePath(path: string, caseId?: string) {
+  return caseId ? path + '?caseId=' + encodeURIComponent(caseId) : path;
+}
+
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);

@@ -25,9 +25,8 @@ import { loadDemo, resetDemo, saveDemo } from './db/demo-store.js';
 import type { DemoState, StoredVersion, VersionEnvelope } from './db/demo-store.js';
 
 const caregiver = '林怡君（居服員）';
-const elder = '王奶奶';
 const device = 'T-SoX 智慧訓練台';
-const bodyMassKg = 57;
+const primaryWeightKg = 57;
 
 const devices: Record<Equipment, string> = {
   cycle: device,
@@ -37,6 +36,7 @@ const devices: Record<Equipment, string> = {
 
 type SessionSpec = {
   sequence: number;
+  weightKg?: number;
   date: string;
   time?: string;
   equipment: Equipment;
@@ -56,7 +56,7 @@ const average = (values: (number | null)[]) => {
 };
 
 // ACSM 代謝公式：由功率推估攝氧量，再換算成 METs（運動強度估計值）
-function metsFromWatts(equipment: Equipment, watts: number) {
+function metsFromWatts(equipment: Equipment, watts: number, bodyMassKg: number) {
   const work = watts * 6.12;
   if (equipment === 'arm') return (3 * work / bodyMassKg + 3.5) / 3.5;
   return (1.8 * work / bodyMassKg + 7) / 3.5;
@@ -98,7 +98,7 @@ function makeSession(spec: SessionSpec): Session {
       rpm = Math.round(cadenceBase + 8 * effort + wobble(minute));
       resistance = load;
       watts = Math.round(rpm * load * (equipment === 'arm' ? 0.22 : 0.3) * effort);
-      mets = metsFromWatts(equipment, watts);
+      mets = metsFromWatts(equipment, watts, spec.weightKg ?? primaryWeightKg);
     }
 
     // 提早停止的場次心率持續爬升，第 9 分鐘首次超過上限
@@ -293,6 +293,46 @@ const initialAgentLog: AgentEntry[] = [
 const importedAt = '2026-11-18T10:00:02+08:00';
 const initialDescription = '匯入運動紀錄並標記第 8 至 12 分鐘心率缺測';
 
+type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts' | 'intake' | 'agentLog'> & {
+  scenario: Session;
+  followUp: Session;
+  plan: ExercisePlan;
+  weightKg: number;
+  description: string;
+  sharedWith: readonly string[];
+};
+
+function makeCaseSeeds(): CaseSeed[] {
+  const profiles = [
+    { id: 'CP-002', name: '陳伯伯', age: 81, heightCm: 166, weightKg: 64, condition: '居家騎乘追蹤（虛構）', equipment: 'cycle', minutes: 20, sharedWith: ['care', 'coach'] },
+    { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '上肢活動追蹤（虛構）', equipment: 'arm', minutes: 15, sharedWith: ['care', 'medical'] },
+    { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength', minutes: 18, sharedWith: ['coach', 'medical'] },
+  ] as const;
+  const additional = profiles.map(({ equipment, minutes, weightKg, sharedWith, ...person }, index) => {
+    const sequence = (index + 1) * 100;
+    const spec = { equipment, weightKg, durationMinutes: minutes };
+    const first = makeSession({ ...spec, sequence, date: '2026-11-18' });
+    const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19' });
+    return {
+      person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
+      plan: { ...plan, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
+      baselines: [], alerts: [], intake: [], agentLog: [], description: '匯入居家運動示範紀錄',
+    };
+  });
+  return [{
+    person: { id: 'CP-001', name: '王奶奶', age: 77, heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
+    scenario, followUp: nextSession, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
+    weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach'], description: initialDescription,
+  }, ...additional];
+}
+
+export const demoCaseSeeds = makeCaseSeeds();
+
+export function seedForCase(caseId: string, templateId = caseId): CaseSeed {
+  const template = demoCaseSeeds.find(({ person }) => person.id === templateId) ?? demoCaseSeeds[0];
+  return { ...template, person: { ...template.person, id: caseId } };
+}
+
 type CareAction = 'accept' | 'adjust' | 'followup' | 'close';
 
 const careSteps = {
@@ -317,7 +357,7 @@ const careSteps = {
     to: 'followup',
     time: '2026-11-19T10:05:00+08:00',
     title: '已完成回訪',
-    detail: `居服員核對下一場運動 ${nextSession.id} 的紀錄，該場心率資料完整。`,
+    detail: '居服員已核對下一場運動紀錄。',
     requirement: '請先登記配戴處理，再記錄下一場回訪。',
   },
   close: {
@@ -388,14 +428,14 @@ function sessionKey(item: { date: string; time: string; equipment: Equipment }) 
 }
 
 // 人工只填一個心率時，保留那一個點；不把它複製成整場逐分鐘設備取樣
-function loggedSession(draft: SessionDraft, sequence: number): Session {
+function loggedSession(draft: SessionDraft, sequence: number, seed: CaseSeed): Session {
   const { equipment, durationMinutes, resistance, rpm, bpm, rpe } = draft;
   const missing = bpm === null;
   const kg = draft.strength?.concentricKg ?? resistance;
   const watts = equipment === 'strength'
     ? Math.round(28 + kg * 0.6)
     : Math.round((rpm ?? 0) * resistance * (equipment === 'arm' ? 0.22 : 0.3));
-  const mets = equipment === 'strength' ? 3.1 : round1(metsFromWatts(equipment, watts));
+  const mets = equipment === 'strength' ? 3.1 : round1(metsFromWatts(equipment, watts, seed.weightKg));
   const sample: Sample = {
     minute: 0,
     bpm,
@@ -412,7 +452,7 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
     time: draft.time,
     equipment,
     durationMinutes,
-    targetMinutes: plan.minutesPerSession,
+    targetMinutes: seed.plan.minutesPerSession,
     missingMinutes: missing ? durationMinutes : 0,
     gap: missing ? { fromMinute: 0, toMinute: durationMinutes } : null,
     // 缺測不補點；有填心率也只留人工的那一個點
@@ -437,57 +477,62 @@ function loggedSession(draft: SessionDraft, sequence: number): Session {
   };
 }
 
-export function initialState(): DemoState {
+export function initialState(seed: CaseSeed = demoCaseSeeds[0]): DemoState {
   const salt = randomBytes(16).toString('hex');
-  const sourceDigest = digestSource(salt, scenario);
+  const sourceDigest = digestSource(salt, seed.scenario);
   const timeline: TimelineEntry[] = [{
     id: 'EVT-01',
     time: importedAt,
-    actor: device,
+    actor: seed.scenario.source,
     title: '運動紀錄已匯入',
-    detail: '運動完成 20 分鐘，心率缺測 4 分鐘。保留原始缺口。',
+    detail: seed.scenario.missingMinutes
+      ? `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率缺測 ${seed.scenario.missingMinutes} 分鐘。保留原始缺口。`
+      : `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率紀錄完整。`,
   }];
   const initial = storeVersion(salt, {
     id: 'v1',
     time: importedAt,
-    actor: device,
-    description: initialDescription,
+    actor: seed.scenario.source,
+    description: seed.description,
     sourceDigest,
   }, undefined, null);
   return {
     salt,
     sourceDigest,
-    sessions: [...sessions],
+    sessions: [...seed.sessions],
     focusSessionId: null,
     extraIntake: [],
     extraAlerts: [],
     task: null,
     help: null,
     timeline,
-    agentLog: [...initialAgentLog],
+    agentLog: [...seed.agentLog],
     versions: [initial],
   };
 }
 
 // 每一步處理後，Agent 依規則自主完成的工作；未列出的步驟只留人員紀錄
-const agentFollowUps: Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> = {
-  adjust: {
-    title: '排程回訪提醒',
-    detail: `已設定下一場運動 ${nextSession.id} 完成後提醒居服員回訪；未結案前不會消失，也不重複提醒。`,
-    offsetSeconds: 1,
-  },
-  followup: {
-    title: '回訪時間到達，整理前後紀錄',
-    detail: `${scenario.id} 缺測 4 分鐘；${nextSession.id} 心率完整。已整理成交班摘要供居服員確認。`,
-    offsetSeconds: -60,
-  },
-};
+function agentFollowUps({ scenario, followUp }: CaseSeed): Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> {
+  return {
+    adjust: {
+      title: '排程回訪提醒',
+      detail: `已設定下一場運動 ${followUp.id} 完成後提醒居服員回訪；未結案前不會消失，也不重複提醒。`,
+      offsetSeconds: 1,
+    },
+    followup: {
+      title: '回訪時間到達，整理前後紀錄',
+      detail: `${scenario.id} 缺測 ${scenario.missingMinutes} 分鐘；${followUp.id} 心率完整。已整理成交班摘要供居服員確認。`,
+      offsetSeconds: -60,
+    },
+  };
+}
 
 export type DemoOptions = { db: Db; now: () => number; caseId?: string };
 /** 在 lockCase 與 loadDemo 之後、套用動作之前呼叫；丟錯就整個交易回滾，什麼都不寫。reset 不呼叫 guard。 */
 export type Guard = (tx: Db, state: DemoState) => Promise<void> | void;
 export type Demo = {
   snapshot(): Promise<DemoSnapshot>;
+  view(state: Readonly<DemoState>, tx: Db): Promise<DemoSnapshot>;
   apply(request: ActionRequest, guard?: Guard): Promise<DemoSnapshot>;
   /** 在同一個上鎖的交易裡執行 fn（載入的 state 加上 tx）。state 唯讀，改了不會寫回個案狀態。 */
   withCase<T>(fn: (tx: Db, state: Readonly<DemoState>) => Promise<T>): Promise<T>;
@@ -495,12 +540,13 @@ export type Demo = {
   recordSessions(entries: SessionDraft[], guard?: Guard): Promise<DemoSnapshot>;
 };
 
-export function snapshot(state: Readonly<DemoState>): DemoSnapshot {
+export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSeeds[0]): DemoSnapshot {
+  const { person, plan, baselines, alerts, intake } = seed;
   return {
-    person: { name: elder, age: 77, id: 'CP-001', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
-    scenarioSessionId: state.focusSessionId ?? scenario.id,
-    versionSessionId: scenario.id,
-    followUpSessionId: nextSession.id,
+    person,
+    scenarioSessionId: state.focusSessionId ?? seed.scenario.id,
+    versionSessionId: seed.scenario.id,
+    followUpSessionId: seed.followUp.id,
     sessions: state.sessions,
     plan,
     baselines,
@@ -532,29 +578,30 @@ function shift(time: string, seconds: number) {
   return taipei.toISOString().slice(0, 19) + '+08:00';
 }
 
-function report(state: DemoState, note: string) {
+function report(state: DemoState, note: string, person: CaseSeed['person']) {
   if (state.task) {
     if (state.task.report === note) return;
     throw new DemoError(409, '這場運動已有一筆配戴回報，可從居服工作台繼續處理。');
   }
   state.task = {
-    id: 'CARE-001',
+    id: person.id.replace('CP-', 'CARE-'),
     status: 'pending',
     report: note,
     owner: caregiver,
     due: '2026-11-19T18:00:00+08:00',
   };
-  record(state, '2026-11-18T10:03:00+08:00', elder, '已收到本人回報', note);
+  record(state, '2026-11-18T10:03:00+08:00', person.name, '已收到本人回報', note);
   record(state, '2026-11-18T10:03:01+08:00', 'CareProof 規則引擎', '已建立配戴確認待辦',
     `已產生給${caregiver}的站內通知，等待接手。`);
   log(state, '2026-11-18T10:03:00+08:00', 'elder', 'agent', '記錄本人回報',
-    `記錄奶奶回報「${note}」，標示為本人回報，與設備紀錄分開保存。`);
+    `記錄${person.name}回報「${note}」，標示為本人回報，與設備紀錄分開保存。`);
   log(state, '2026-11-18T10:03:01+08:00', 'care', 'agent', '建立待辦並通知居服員',
     `依規則自動建立配戴確認待辦，指派${caregiver}，期限 11/19 18:00。`);
 }
 
-function advance(state: DemoState, action: CareAction) {
-  const step = careSteps[action];
+function advance(state: DemoState, action: CareAction, seed: CaseSeed) {
+  const step = { ...careSteps[action] };
+  if (action === 'followup') step.detail = `居服員核對下一場運動 ${seed.followUp.id} 的紀錄，該場心率資料完整。`;
   if (state.task?.status !== step.from) {
     throw new DemoError(409, step.requirement);
   }
@@ -570,14 +617,14 @@ function advance(state: DemoState, action: CareAction) {
   state.versions.unshift(version);
   record(state, step.time, caregiver, step.title, step.detail);
   log(state, step.time, 'care', 'human', step.title, step.detail);
-  const followUp = agentFollowUps[action];
+  const followUp = agentFollowUps(seed)[action];
   if (followUp) log(state, shift(step.time, followUp.offsetSeconds), 'care', 'agent', followUp.title, followUp.detail);
 }
 
-function requestHelp(state: DemoState) {
+function requestHelp(state: DemoState, person: CaseSeed['person']) {
   if (state.help) return;
   state.help = { status: 'notified', recipient: caregiver };
-  record(state, '2026-11-20T09:45:00+08:00', elder, '主動求助',
+  record(state, '2026-11-20T09:45:00+08:00', person.name, '主動求助',
     `運動中發出求助。已產生給${caregiver}的站內通知，等待接手。`);
   log(state, '2026-11-20T09:45:00+08:00', 'care', 'rule', '安全流程：本人求助',
     `直接通知${caregiver}，不等待 Agent 或存證處理。`);
@@ -593,7 +640,8 @@ function acceptHelp(state: DemoState) {
   log(state, '2026-11-20T09:46:00+08:00', 'care', 'human', '求助已有人接手', '居服員已在工作台確認接手。');
 }
 
-function recordSessions(state: DemoState, entries: SessionDraft[]) {
+function recordSessions(state: DemoState, entries: SessionDraft[], seed: CaseSeed) {
+  const { intake, alerts, plan } = seed;
   const seen = new Set(state.sessions.map(sessionKey));
   for (const entry of entries) {
     const key = sessionKey(entry);
@@ -605,7 +653,7 @@ function recordSessions(state: DemoState, entries: SessionDraft[]) {
   const newIntake: IntakeRecord[] = [];
   const newAlerts: SafetyAlert[] = [];
   for (const entry of entries) {
-    const session = loggedSession(entry, sequence);
+    const session = loggedSession(entry, sequence, seed);
     sequence += 1;
     created.push(session);
     const receivedAt = `${entry.date}T${entry.time}:00+08:00`;
@@ -638,21 +686,19 @@ function recordSessions(state: DemoState, entries: SessionDraft[]) {
   state.focusSessionId = created.at(-1)?.id ?? state.focusSessionId;
   state.extraIntake.push(...newIntake);
   state.extraAlerts.push(...newAlerts);
-  return snapshot(state);
 }
 
-function applyAction(state: DemoState, request: ActionRequest) {
+function applyAction(state: DemoState, request: ActionRequest, seed: CaseSeed) {
   switch (request.action) {
     case 'reset': throw new Error('reset 要走 resetDemo，不經過 write');
-    case 'report': report(state, request.note); break;
-    case 'help': requestHelp(state); break;
+    case 'report': report(state, request.note, seed.person); break;
+    case 'help': requestHelp(state, seed.person); break;
     case 'accept-help': acceptHelp(state); break;
-    default: advance(state, request.action);
+    default: advance(state, request.action, seed);
   }
-  return snapshot(state);
 }
 
-function verify(state: DemoState, { versionId, mode }: VerifyRequest): VerifyResult {
+function verify(state: DemoState, { versionId, mode }: VerifyRequest, scenario: Session): VerifyResult {
   const stored = state.versions.find(({ view }) => view.id === versionId);
   if (!stored) throw new DemoError(404, '找不到這筆紀錄版本。');
 
@@ -676,29 +722,40 @@ function verify(state: DemoState, { versionId, mode }: VerifyRequest): VerifyRes
   };
 }
 
+export async function storedCaseSeed(db: Db, caseId: string): Promise<CaseSeed> {
+  const [row] = await db.query<{ template_id: string; name: string | null; age: number | null }>(
+    `select s.template_id, c.name, c.age from case_state s join cases c on c.id = s.case_id where c.id = $1`, [caseId]);
+  if (!row) throw new Error(`資料庫裡沒有個案 ${caseId} 的示範資料；請先執行 npm run db:seed。`);
+  const seed = seedForCase(caseId, row.template_id);
+  const person = { ...seed.person, name: row.name ?? seed.person.name, age: row.age ?? seed.person.age };
+  return { ...seed, person };
+}
+
 export async function createDemo({ db, caseId = 'CP-001' }: DemoOptions): Promise<Demo> {
   // 啟動時不寫入任何資料：個案由 npm run db:seed 種子
-  const [seeded] = await db.query('select 1 from case_state where case_id = $1', [caseId]);
-  if (!seeded) throw new Error(`資料庫裡沒有個案 ${caseId} 的示範資料；請先執行 npm run db:seed。`);
-  const read = async <T>(fn: (state: DemoState) => T) => fn((await loadDemo(db, caseId)).state);
-  const write = <T>(fn: (state: DemoState) => T, guard?: Guard) => db.transaction(async (tx) => {
+  const template = await storedCaseSeed(db, caseId);
+  const view = async (state: Readonly<DemoState>, tx: Db) => snapshot(state, await storedCaseSeed(tx, caseId));
+  const write = (fn: (state: DemoState, seed: CaseSeed) => void, guard?: Guard) => db.transaction(async (tx) => {
     await lockCase(tx, caseId);
     const loaded = await loadDemo(tx, caseId);
     await guard?.(tx, loaded.state);
-    const result = fn(loaded.state);
+    const seed = await storedCaseSeed(tx, caseId);
+    fn(loaded.state, seed);
     await saveDemo(tx, caseId, loaded);
-    return result;
+    return snapshot(loaded.state, seed);
   });
   const reset = () => db.transaction(async (tx) => {
     await lockCase(tx, caseId);
-    const fresh = initialState();
+    const seed = await storedCaseSeed(tx, caseId);
+    const fresh = initialState(seed);
     await resetDemo(tx, caseId, fresh);
-    return snapshot(fresh);
+    return snapshot(fresh, seed);
   });
 
   return {
-    snapshot: () => read(snapshot),
-    apply: (request, guard) => request.action === 'reset' ? reset() : write((state) => applyAction(state, request), guard),
+    view,
+    snapshot: async () => view((await loadDemo(db, caseId)).state, db),
+    apply: (request, guard) => request.action === 'reset' ? reset() : write((state, seed) => applyAction(state, request, seed), guard),
     withCase: (fn) => db.transaction(async (tx) => {
       await lockCase(tx, caseId);
       return fn(tx, (await loadDemo(tx, caseId)).state);
@@ -706,8 +763,8 @@ export async function createDemo({ db, caseId = 'CP-001' }: DemoOptions): Promis
     // 先鎖個案再載入（唯讀，不 saveDemo），和寫入、reset 串行，避免 reset 併發時拿舊 salt 驗新版本
     verify: (request) => db.transaction(async (tx) => {
       await lockCase(tx, caseId);
-      return verify((await loadDemo(tx, caseId)).state, request);
+      return verify((await loadDemo(tx, caseId)).state, request, template.scenario);
     }),
-    recordSessions: (entries, guard) => write((state) => recordSessions(state, entries), guard),
+    recordSessions: (entries, guard) => write((state, seed) => recordSessions(state, entries, seed), guard),
   };
 }

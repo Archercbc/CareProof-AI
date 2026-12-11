@@ -51,6 +51,8 @@ export type RelationshipView = {
   invitations: Invite[];
 };
 
+export type CaseSummary = Pick<DemoSnapshot['person'], 'id' | 'name' | 'age'> & { pendingHelp?: true };
+
 export type AuthSession = { account: Account | null };
 
 export type ChatResult = {

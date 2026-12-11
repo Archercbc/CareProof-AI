@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentEntry, DataCheck, DemoSnapshot, IntakeRecord, Role } from '../shared/demo.js';
 import { Icon, type IconName } from './icon';
 import { compactDate } from './sessionAnalytics';
-import { Badge, CardTitle, CountUp, displayTime, roles, Seal } from './ui';
+import { Badge, CardTitle, CountUp, displayTime, gapPhrase, offset, roles, Seal } from './ui';
 import { qualityLabels } from './WorkflowViews';
 
 const stages: { title: string; icon: IconName; caption: string }[] = [
@@ -41,16 +41,25 @@ function reportsFor(record: IntakeRecord, snapshot: DemoSnapshot) {
   const session = snapshot.sessions.find((item) => item.id === record.sessionId);
   const minutes = session?.durationMinutes ?? 0;
   switch (record.check) {
-    case 'complete': return [
-      `今天騎了 ${minutes} 分鐘。已收到的心跳未超過本次設定上限。`,
-      `${record.sessionId} 完成 ${minutes}/${session?.targetMinutes ?? minutes} 分鐘，資料完整，可納入趨勢。`,
-      `${record.sessionId}：心率覆蓋 100%，平均 ${session?.avgBpm ?? '—'} bpm，來源 ${record.device}。`,
-    ];
-    case 'gap': return [
-      `運動 ${minutes} 分鐘完成了。第 8–12 分鐘沒收到心跳，原因待確認。`,
-      `${record.sessionId} 心率缺測 4 分鐘（不補值），已建立待確認；趨勢圖標示此場不完整。`,
-      `${record.sessionId}：有效心率 ${minutes - 4}/${minutes} 分鐘，缺測區間 08:00–12:00 保留於原始紀錄。`,
-    ];
+    case 'complete': {
+      const reading = session?.avgBpm == null ? '' : `${session.samples.length === 1 ? '單點' : '平均'}心率 ${session.avgBpm} bpm。`;
+      return [
+        `這次運動了 ${minutes} 分鐘，已收到心跳紀錄。`,
+        `${record.sessionId} 完成 ${minutes}/${session?.targetMinutes ?? minutes} 分鐘。${record.handling}。`,
+        `${record.sessionId}，來源為${record.device}。${reading}`,
+      ];
+    }
+    case 'gap': {
+      const missing = session?.missingMinutes ?? minutes;
+      const gap = session?.gap;
+      const description = session ? gapPhrase(session) : null;
+      const interval = gap ? `（${offset(gap.fromMinute)}–${offset(gap.toMinute)}）` : '';
+      return [
+        `${description ?? '有一段時間沒收到心跳'}，原因待確認。`,
+        `${record.sessionId} 心率缺測 ${missing} 分鐘，已保留原始缺口。`,
+        `${record.sessionId} 有效心率 ${minutes - missing}/${minutes} 分鐘，缺測 ${missing} 分鐘${interval}。`,
+      ];
+    }
     case 'time-mismatch': return [
       `手搖機運動 ${minutes} 分鐘已記錄。`,
       `${record.sessionId} 手環與設備時間相差 3 分鐘，確認前不做同步比較。`,

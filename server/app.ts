@@ -6,7 +6,7 @@ import { createAccess, defaultCaseId, hasScope } from './access.js';
 import type { Authenticator } from './auth.js';
 import type { Db } from './db/db.js';
 import { addReview, listReviews } from './db/review-store.js';
-import { createDemo, DemoError, snapshot as snapshotOf, type Guard } from './demo.js';
+import { createDemo, DemoError, type Guard } from './demo.js';
 import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
 import { hasPhone, readReminders, saveReminders, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
 import { chatReply, project } from './workspace.js';
@@ -228,9 +228,8 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
   const route = (method: 'GET' | 'POST', path: string, handler: Handler) => {
     routes.set(method + ' /api' + path, handler);
   };
-  const caseId = defaultCaseId;
-  const demo = await createDemo({ db, now, caseId });
-  const access = await createAccess(db, now, caseId);
+  const defaultDemo = await createDemo({ db, now, caseId: defaultCaseId });
+  const defaultAccess = await createAccess(db, now, defaultCaseId);
 
   // 沒有 token、token 無效、或 token 對不到 profiles 的人都是 null；驗證服務連不上無法判斷，回 503，不放行
   async function findAccount(request: Request) {
@@ -242,7 +241,7 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
       console.error('[auth] 登入驗證服務失敗：' + (error instanceof Error ? error.name : typeof error) + code);
       throw new DemoError(503, '登入驗證服務暫時無法使用，請稍後再試。');
     });
-    return verified ? access.accountForAuthUser(verified.userId) : null;
+    return verified ? defaultAccess.accountForAuthUser(verified.userId) : null;
   }
 
   async function requireAccount(request: Request) {
@@ -251,12 +250,43 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
     return account;
   }
 
-  async function requireCase(request: Request) {
-    const account = await requireAccount(request);
-    const owner = access.isOwner(account);
+  async function caseAccess(request: Request, account: Account) {
+    const url = new URL(request.url);
+    const ids = url.searchParams.getAll('caseId');
+    const caseId = ids[0] ?? defaultCaseId;
+    const denied = () => new DemoError(403, '目前沒有這位長輩的有效分享授權。');
+    if (ids.length > 1 || !caseId || caseId.includes('\u0000')) throw denied();
+    const owner = defaultAccess.isOwner(account);
+    if (owner && caseId !== defaultCaseId) throw denied();
+    const access = caseId === defaultCaseId ? defaultAccess : await createAccess(db, now, caseId);
     const link = owner ? null : await access.activeLink(account.id);
-    if (!owner && !link) throw new DemoError(403, '目前沒有這位長輩的有效分享授權。');
-    return { account, owner, link };
+    if (!owner && !link) {
+      // 選案後授權失效時，只向原接收人說明自己的分享狀態。
+      if (ids.length && (url.pathname === '/api/demo' || url.pathname === '/api/relationships')) {
+        const previous = (await access.relationships(account)).links[0];
+        if (previous?.status === 'revoked') throw new DemoError(403, '分享已撤回。若要再次查看，請長輩重新邀請。');
+        if (previous?.status === 'expired') throw new DemoError(403, '分享已過期。請長輩重新建立邀請。');
+      }
+      throw denied();
+    }
+    return { account, caseId, access, owner, link };
+  }
+
+  async function requireCase(request: Request) {
+    const context = await caseAccess(request, await requireAccount(request));
+    const demo = context.caseId === defaultCaseId ? defaultDemo : await createDemo({ db, now, caseId: context.caseId });
+    return { ...context, demo };
+  }
+
+  // 未選個案時也能查看自己的舊授權及接受邀請；指定個案時必須已有該案授權。
+  async function relationshipContext(request: Request) {
+    const account = await requireAccount(request);
+    if (!new URL(request.url).searchParams.has('caseId')) return { account, access: defaultAccess };
+    const context = await caseAccess(request, account);
+    if (request.method !== 'GET' && context.caseId !== defaultCaseId) {
+      throw new DemoError(403, '此帳號不能變更這位長輩的分享設定。');
+    }
+    return context;
   }
 
   async function requireMedicalVersionAccess(request: Request) {
@@ -277,7 +307,7 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
   route('GET', '/auth/demo-switch', () => ({ enabled: demoSwitch }));
   async function reminderOwner(request: Request) {
     const account = await requireAccount(request);
-    if (account.role !== 'elder' || !access.isOwner(account)) throw new DemoError(403, '只有長輩本人可以管理提醒。');
+    if (account.role !== 'elder' || !defaultAccess.isOwner(account)) throw new DemoError(403, '只有長輩本人可以管理提醒。');
     return account.id;
   }
 
@@ -314,18 +344,22 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
     await testPhone(db, accountId, phoneEndpoint(readObject(body).endpoint), push.send);
     return { sent: true };
   });
+  route('GET', '/cases', async ({ request }) => ({
+    cases: await defaultAccess.authorizedCases(await requireAccount(request)),
+  }));
   route('GET', '/relationships', async ({ request }) => {
-    return await access.relationships(await requireAccount(request));
+    const { account, access } = await relationshipContext(request);
+    return await access.relationships(account);
   });
   route('POST', '/relationships/invite', async ({ request, body: input }) => {
-    const account = await requireAccount(request);
+    const { account, access } = await relationshipContext(request);
     access.requireOwner(account);
     const body = readObject(input);
     const accountId = readText(body.accountId, 80, '請選擇要邀請的對象。');
     return await access.issue(account, accountId, readDays(body.days));
   });
   route('POST', '/relationships/accept', async ({ request, body: input }) => {
-    const account = await requireAccount(request);
+    const { account, access } = await relationshipContext(request);
     const body = readObject(input);
     const code = readText(body.code, 20, '請輸入邀請碼。').toUpperCase();
     if (!/^[0-9A-F]{12}$/.test(code)) throw new DemoError(400, '請輸入 12 位英數邀請碼。');
@@ -335,25 +369,25 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
     return await access.accept(account, code, body.notifications === true);
   });
   route('POST', '/relationships/revoke', async ({ request, body: input }) => {
-    const account = await requireAccount(request);
+    const { account, access } = await relationshipContext(request);
     access.requireOwner(account);
     const body = readObject(input);
     const linkId = readText(body.linkId, 80, '請選擇要撤回的分享授權。');
     return await access.revoke(account, linkId);
   });
   route('POST', '/relationships/notifications', async ({ request, body }) => {
-    const account = await requireAccount(request);
+    const { account, access } = await relationshipContext(request);
     const { enabled } = readObject(body);
     if (typeof enabled !== 'boolean') throw new DemoError(400, '請選擇是否接收站內通知。');
     return await access.setNotifications(account, enabled);
   });
 
   route('GET', '/demo', async ({ request }) => {
-    const { owner, link } = await requireCase(request);
+    const { owner, link, demo, caseId } = await requireCase(request);
     return project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
   });
   route('POST', '/sessions', async ({ request, body }) => {
-    const { account, owner, link } = await requireCase(request);
+    const { account, owner, link, demo, caseId, access } = await requireCase(request);
     if (account.role !== 'care' || !hasScope(link, 'care-workflow')) throw deniedCareWork();
     const entries = readSessionDrafts(body);
     // 交易外的檢查負責快速拒絕；撤回可能插在中間，所以在上鎖的交易裡用 tx 再查一次
@@ -363,8 +397,9 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
     return project(updated, owner, link, await listReviews(db, caseId));
   });
   route('POST', '/actions', async ({ request, body }) => {
-    const { account, owner, link } = await requireCase(request);
+    const { account, owner, link, demo, caseId, access } = await requireCase(request);
     const action = readAction(body, account);
+    if (actionRoles[action.action] === 'elder' && !owner) throw new DemoError(403, '這項操作只限個案本人。');
     if (account.role === 'care' && !hasScope(link, 'care-workflow')) throw deniedCareWork();
     // 檢查和寫入在同一個上鎖的交易裡，撤回居服員連結的人不會插在中間
     const guard: Guard = async (tx, state) => {
@@ -378,11 +413,11 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
     return project(updated, owner, link, await listReviews(db, caseId));
   });
   route('POST', '/verify', async ({ request, body }) => {
-    const { account } = await requireMedicalVersionAccess(request);
+    const { account, demo } = await requireMedicalVersionAccess(request);
     return await demo.verify(readVerification(body, account));
   });
   route('POST', '/reviews', async ({ request, body: input }) => {
-    const { account, owner, link } = await requireMedicalVersionAccess(request);
+    const { account, owner, link, demo, caseId, access } = await requireMedicalVersionAccess(request);
     const body = readObject(input);
     const versionId = readText(body.versionId, 30, '請選擇查閱的紀錄版本。');
     const note = readText(body.note, 500, '請輸入 1 至 500 字的查閱紀錄。');
@@ -399,12 +434,12 @@ export async function createApp({ db, authenticator, push, now = Date.now, demoS
         recordedAt: new Date(now()).toISOString(),
         note,
       });
-      return { snapshot: snapshotOf(state), reviews: await listReviews(tx, caseId) };
+      return { snapshot: await demo.view(state, tx), reviews: await listReviews(tx, caseId) };
     });
     return project(snapshot, owner, link, reviews);
   });
   route('POST', '/chat', async ({ request, body }) => {
-    const { account, owner, link } = await requireCase(request);
+    const { account, owner, link, demo, caseId } = await requireCase(request);
     if (account.role !== 'elder' && account.role !== 'family') {
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }
