@@ -115,13 +115,15 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
   }
 
   // Supabase 可用相同 UUID 重建帳號。比對建立時間到微秒，舊畫面不得把同意套到新帳號。
-  async function checkReminderAccounts(conn: Db, familyId?: string) {
+  async function checkReminderAccounts(conn: Db, familyId?: string, grantedLinkId?: string) {
     const rows = await conn.query<{ id: string; elder: string; family: string; bound: string }>(
       `select l.id, e.auth_user_id as elder, f.auth_user_id as family,
          (extract(epoch from l.reminder_bound_at) * 1000000)::bigint::text as bound
        from access_links l join profiles f on f.id = l.account_id join profiles e on e.id = $2
        where l.case_id = $1 and f.role = 'family' and e.role = 'elder'
-         and l.revoked_at is null and ($3::text is null or f.id = $3)`, [caseId, ownerId, familyId ?? null]);
+         and l.revoked_at is null and ($3::text is null or f.id = $3)
+         and ($4::text is null or (l.id = $4 and 'reminder-manage' = any(l.scopes)))`,
+      [caseId, ownerId, familyId ?? null, grantedLinkId ?? null]);
     if (!rows.length) return false;
     const users = await readPushUsers(authDb === db ? conn : authDb, rows.flatMap(({ elder, family }) => [elder, family]))
       .catch(() => null);
@@ -141,10 +143,13 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       if (BigInt(elder) <= BigInt(row.bound) && BigInt(family) <= BigInt(row.bound)) continue;
       valid = false;
       if (conn === db) {
-        // 只更新仍屬於這個舊身分的列。若同時有兩人重讀，第二次更新會找不到舊識別碼。
-        await db.query(`update access_links set scopes = array_remove(scopes, 'reminder-manage'),
-          id = gen_random_uuid()::text, reminder_bound_at = clock_timestamp()
-          where case_id = $1 and id = $2 and revoked_at is null`, [caseId, row.id]);
+        // 與提醒讀寫共用個案鎖，並以原連結編號避免重複清除重新同意的權限。
+        await db.transaction(async (tx) => {
+          await lockCase(tx, caseId);
+          await tx.query(`update access_links set scopes = array_remove(scopes, 'reminder-manage'),
+            id = gen_random_uuid()::text, reminder_bound_at = clock_timestamp()
+            where case_id = $1 and id = $2 and revoked_at is null`, [caseId, row.id]);
+        });
       }
     }
     return valid;
@@ -330,8 +335,10 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
         `select e.id, e.auth_user_id as "authUserId" from profiles e, profiles f
          where e.id = $1 and e.role = 'elder' and f.id = $2 and f.auth_user_id = $3 and f.role = 'family'
          for update of e for share of f`, [ownerId, account.id, authUserId]);
-      if (!owner || !await hasScopeIn(tx, account.id, 'reminder-manage')
-        || !await checkReminderAccounts(tx, account.id)) throw denied();
+      if (!owner) throw denied();
+      const link = await activeLinkIn(tx, account.id);
+      if (!link || !hasScope(link, 'reminder-manage')
+        || !await checkReminderAccounts(tx, account.id, link.id)) throw denied();
       return operation(tx, owner);
     });
   }

@@ -359,6 +359,54 @@ test('任一方的 Auth 帳號以相同 UUID 重建時，舊提醒授權不能�
   }
 });
 
+test('查詢提醒期間若連結被換掉，不能把新帳號的建立時間和舊授權拼在一起', async (t) => {
+  const real = await openTestDb(t);
+  let replace = false;
+  const db: Db = {
+    ...real,
+    transaction: (run) => real.transaction((tx) => run({
+      ...tx,
+      async query<T>(sql: string, params?: readonly unknown[]) {
+        const result = await tx.query<T>(sql, params);
+        // 模擬 READ COMMITTED 下，下一句看到另一個請求剛清掉同意、換過編號的連結。
+        if (replace && sql.startsWith('select * from access_links')) {
+          replace = false;
+          await tx.exec(`update access_links set id = 'replaced', reminder_bound_at = clock_timestamp(),
+            scopes = array_remove(scopes, 'reminder-manage') where account_id = 'family'`);
+        }
+        return result;
+      },
+    })),
+  };
+  const api = await fixture(t, undefined, db);
+  const family = await api.login('family');
+  const path = '/family/reminders';
+  const previous = (await family.request<{ reminders: Reminder[] }>(path)).reminders;
+  replace = true;
+  await family.request(path, { previous, reminders: [] }, 403);
+  assert.equal(replace, false);
+  const elder = await api.login('elder');
+  assert.deepEqual((await elder.request<{ reminders: Reminder[] }>('/reminders')).reminders, previous);
+});
+
+test('重建帳號時清除舊同意與家屬操作共用同一把個案鎖', onlyPostgres, async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  await api.db.exec("update access_links set reminder_bound_at = now() - interval '2 days' where account_id = 'family'");
+  let refresh!: Promise<RelationshipView>;
+  await api.db.transaction(async (tx) => {
+    await lockCase(tx, 'CP-001');
+    refresh = elder.relationships();
+    const early = await Promise.race([
+      refresh.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+    ]);
+    assert.equal(early, false, '個案鎖尚未放開時不得更新授權');
+  });
+  const link = (await refresh).links.find((item) => item.account.id === 'family')!;
+  assert(!link.scopes.includes('reminder-manage'));
+});
+
 test('Auth 暫時無法查核時仍可撤權，但家屬不能讀寫提醒，長輩不能誤開新權限', async (t) => {
   const api = await fixture(t);
   const elder = await api.login('elder');
