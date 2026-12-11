@@ -68,6 +68,8 @@ npm run dev
 3. 讓 Next.js 的 Node.js 程序持續運行。排程每 30 秒檢查一次，伺服器停機期間錯過的時間不會補發。推播服務、網路和手機設定都可能影響送達，請勿依賴此功能作為唯一的用藥或緊急通知。
 4. 用本人裝置開啟「我的提醒」→「開啟手機通知」，同意權限後按「傳送測試通知」。[iPhone 與 iPad 的 Web Push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) 需 16.4 以上版本，先用 Safari 加入主畫面，再從圖示開啟。可把喝水時間設在幾分鐘後，關閉網頁，收到通知後點回「我的提醒」。登出後訂閱會保留，共用或轉交裝置前請先在該裝置「關閉手機通知」。
 
+每個帳號最多啟用 5 台裝置，所有裝置合計每 30 秒可傳送一次測試通知。升級前已啟用推播的裝置須重新開啟，原有提醒時間會保留。帳號換綁或角色改變時會解除裝置綁定。排程每批最多同時傳送 5 筆，送出前會確認帳號仍有效，無法查核時暫停傳送。停權、刪帳或以同一識別碼重建的帳號無法沿用舊訂閱。已交給推播服務的通知無法撤回。
+
 ## 環境變數
 
 `npm run db:env` 會用 `npx supabase status` 自動產生 `.env.local`，範例與說明見 `.env.example`。金鑰不要手寫進文件或提交。
@@ -82,6 +84,7 @@ npm run dev
 | `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` | 前端用，與上面的 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY` 相同，建置時打包進前端。 |
 | `CAREPROOF_DEMO_SWITCH` | 設成 `off` 關掉展示模式的切換角色；其他值或不設為開啟。 |
 | `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT` | 手機推播選用。正式環境用伺服器祕密管理服務保存金鑰，聯絡資訊填維運者的 HTTPS 網址或 mailto 信箱。私鑰不可放入前端。 |
+| `PUSH_AUTH_DATABASE_URL` | 推播預設透過 `DATABASE_URL` 查詢 Supabase Auth。若個案庫與 Auth 分開，請另設此後端連線，僅需讀取 `auth.users` 的 `id`、`created_at`、`deleted_at`、`banned_until`。本機 PGlite 模式可用 `npm run db:env -- --pglite` 產生新檔。既有環境可在 `.env.local` 手動補上這個變數。 |
 | `SEED_PASSWORD` | seed 建立展示帳號用的密碼。本機不設時用下表的展示密碼。 |
 | `SEED_ALLOW_REMOTE` | `SUPABASE_URL` 或 `DATABASE_URL` 不是本機時，設成 `1` 才允許執行 seed。 |
 

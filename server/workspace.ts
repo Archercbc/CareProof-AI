@@ -87,7 +87,7 @@ function smallTalk(message: string, name: string): ChatResult {
 }
 
 export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: boolean, link: Link | null): ChatResult {
-  if (/求助|需要幫忙|救命|不適|不舒服|頭暈|頭痛|胸痛|胸悶|胸口[痛悶]|肚子痛|跌倒|昏倒|呼吸困難|喘不過氣|很喘/.test(message)) {
+  if (/求助|需要幫忙|救命|不適|不舒服|頭暈|頭痛|胸口?(?:很|好|有點)?[痛悶]|肚子痛|[跌摔]倒|昏倒|呼吸困難|(?:不能|無法)呼吸|喘不過氣|很喘/.test(message)) {
     return {
       intent: 'help',
       reply: owner

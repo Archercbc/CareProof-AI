@@ -12,7 +12,7 @@ import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import { createDemo } from './demo.js';
 import { once, type Slot } from './host.js';
-import { openTestDb } from './db/testing.js';
+import { openTestDb, seedPushUsers } from './db/testing.js';
 import { seedCase, seedDemoCases } from './setup/seed.js';
 
 const onlyPostgres = { skip: process.env.TEST_DATABASE_URL ? false : '沒有 TEST_DATABASE_URL，PGlite 單連線下沒有意義' };
@@ -232,6 +232,10 @@ test('裝置推播只會送到本人已登記的瀏覽器，拒絕內網網址�
   });
   const elder = await api.login('elder');
   const family = await api.login('family');
+  const key = async () => (await elder.request<{ publicKey: string | null }>('/reminders')).publicKey;
+  assert.equal(await key(), null, '無法查核 Auth 時仍可使用站內提醒');
+  await seedPushUsers(api.db);
+  assert.equal(await key(), 'public-test-key', 'Auth 恢復後重新載入即可啟用推播');
   const endpoint = 'https://fcm.googleapis.com/fcm/send/example';
   const keys = { p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') };
   for (const url of ['http://127.0.0.1/test', 'https://fcm.googleapis.com.attacker.test/push', 'https://example.com@web.push.apple.com/abc']) {
@@ -240,12 +244,15 @@ test('裝置推播只會送到本人已登記的瀏覽器，拒絕內網網址�
   await elder.request('/reminders/subscribe', { subscription: { endpoint, keys: { ...keys, auth: 'bad' } } }, 400);
   await elder.request('/reminders/test', { endpoint }, 404);
   await elder.request('/reminders/subscribe', { subscription: { endpoint, keys } });
-  assert.deepEqual(await elder.request('/reminders/status', { endpoint }), { subscribed: true });
+  const status = (auth: string) => elder.request('/reminders/status', { subscription: { endpoint, keys: { ...keys, auth } } });
+  assert.deepEqual(await status(keys.auth), { subscribed: true });
+  assert.deepEqual(await status(randomBytes(16).toString('base64url')), { subscribed: false });
   await family.request('/reminders/test', { endpoint }, 403);
   await family.request('/reminders/unsubscribe', { endpoint }, 403);
   await elder.request('/reminders/test', { endpoint });
+  await elder.request('/reminders/test', { endpoint }, 429);
   await elder.request('/reminders/unsubscribe', { endpoint });
-  assert.deepEqual(await elder.request('/reminders/status', { endpoint }), { subscribed: false });
+  assert.deepEqual(await status(keys.auth), { subscribed: false });
   await elder.request('/reminders/test', { endpoint }, 404);
   assert.deepEqual(sent, ['test ' + endpoint]);
 });

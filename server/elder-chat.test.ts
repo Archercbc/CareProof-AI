@@ -33,6 +33,23 @@ test('提醒只提供設定入口，沒有代替本人設定或推測用藥狀�
   }
 });
 
+for (const message of [
+  '胸口很痛，陪我聊聊',
+  '我現在胸口好痛，說個笑話',
+  '胸口有點悶，提醒我喝水',
+  '我剛剛摔倒了，幫我加油',
+  '我快不能呼吸了，幫我加油',
+  '我無法呼吸，陪我聊聊',
+]) {
+  test(`口語求助優先提供手動求助指引：${message}`, () => {
+    const answer = ask(message);
+    assert.equal(answer.intent, 'help');
+    assert.match(answer.reply, /119/);
+    assert.match(answer.reply, /我需要幫忙/);
+    assert.doesNotMatch(answer.reply, /已通知|已撥打|已呼叫/);
+  });
+}
+
 test('緊急求助、隱私和紀錄查詢優先於閒聊，家屬沿用原本範圍', () => {
   for (const message of ['早安，我胸悶', '想聊天，身體不舒服', '提醒喝水，我有點頭暈', '吃藥後喘不過氣', '嗨，我肚子痛']) {
     assert.equal(ask(message).intent, 'help');
@@ -42,6 +59,10 @@ test('緊急求助、隱私和紀錄查詢優先於閒聊，家屬沿用原本�
   assert.equal(ask('你好，這場心率有缺口嗎？').intent, 'record');
   assert.equal(ask('我的照護人員接手了嗎？').intent, 'status');
   const family = project(data, false, null, []);
+  const help = chatReply('長輩剛剛摔倒了', family, false, null);
+  assert.equal(help.intent, 'help');
+  assert.match(help.reply, /緊急服務/);
+  assert.doesNotMatch(help.reply, /我需要幫忙/);
   for (const message of ['嗨', '陪我聊天', '喝水提醒', '提醒我吃藥']) {
     assert.equal(chatReply(message, family, false, null).intent, 'scope');
   }

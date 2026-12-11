@@ -54,7 +54,15 @@ test('pglite 模式：寫 PGLITE_DIR，不寫 DATABASE_URL，也不需要 DB_URL
   const result = lines(renderEnvFile(output.replace(/^DB_URL.*$/m, ''), { pglite: true }));
   assert.equal(result.PGLITE_DIR, '.data/pglite');
   assert.equal('DATABASE_URL' in result, false);
+  assert.equal('PUSH_AUTH_DATABASE_URL' in result, false);
   assert.equal(result.SUPABASE_SECRET_KEY, secret);
+});
+
+test('PGlite 的推播查核使用 Supabase 連線，不改變個案資料庫', () => {
+  const result = lines(renderEnvFile(output, { pglite: true }));
+  assert.equal(result.PUSH_AUTH_DATABASE_URL, 'postgresql://postgres:postgres@127.0.0.1:54322/postgres');
+  assert.equal('DATABASE_URL' in result, false);
+  assert.equal(result.PGLITE_DIR, '.data/pglite');
 });
 
 test('writeEnvFile：既有的 644 檔案寫完是 600、內容是新的，不留暫存檔', (t) => {

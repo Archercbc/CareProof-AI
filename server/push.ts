@@ -64,11 +64,13 @@ export function createPhonePush(env: NodeJS.ProcessEnv): PhonePush | undefined {
   if (pair.getPublicKey().toString('base64url') !== publicKey) throw new Error('VAPID 公私鑰不相符。');
   return {
     publicKey,
-    async send(subscription, kind) {
+    async send(subscription, kind, eventId) {
       const { title, body } = kind === 'test'
         ? { title: '手機通知已開啟', body: '這是 CareProof 的測試通知，點一下就能查看提醒。' }
         : reminderCopy[kind];
-      await sendNotification(subscription, JSON.stringify({ kind, title, body }), {
+      const requiresDisplay = new URL(subscription.endpoint).hostname.endsWith('.push.apple.com');
+      await sendNotification(subscription, JSON.stringify({ kind, title, body, eventId, requiresDisplay }), {
+        ...(eventId && { topic: eventId }),
         vapidDetails: { subject, publicKey, privateKey }, TTL: 300, timeout: 10_000,
       });
     },

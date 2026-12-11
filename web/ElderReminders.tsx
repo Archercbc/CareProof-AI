@@ -24,12 +24,15 @@ function PhoneControls({ publicKey }: { publicKey: string | null }) {
     async function check() {
       try {
         const phone = await currentPhone();
-        const result = phone && await post<{ subscribed: boolean }>('/api/reminders/status', { endpoint: phone.endpoint });
+        const result = phone && await post<{ subscribed: boolean }>('/api/reminders/status', {
+          subscription: { endpoint: phone.endpoint, keys: phone.toJSON().keys },
+        });
         if (!active) return;
         if (phone && publicKey && result?.subscribed && !usesPhoneKey(phone, publicKey)) {
           setNotice('推播設定已更新，請重新開啟手機通知。');
           setEnabled(false);
         } else {
+          setNotice('');
           setEnabled(Boolean(result?.subscribed));
         }
       } catch (problem) {

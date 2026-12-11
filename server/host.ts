@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import type { ApiError } from '../shared/demo.js';
 import { createApp } from './app.js';
 import { createSupabaseAuthenticator } from './auth.js';
-import { openDb, type Db } from './db/db.js';
+import { openDb, openPg, type Db } from './db/db.js';
 import { migrate } from './db/migrate.js';
 import { loadLocalEnv } from './env.js';
 import { createPhonePush } from './push.js';
@@ -28,6 +28,7 @@ export function once<T>(slot: Slot<T>, start: () => Promise<T>): Promise<T> {
 // authenticator 與 app 放在模組層級，模組重新載入時自然重建，才會用到新的後端程式。
 declare global {
   var careproofDb: Slot<Db> | undefined;
+  var careproofPushAuthDb: Db | undefined;
   var careproofPushTimer: NodeJS.Timeout | undefined;
 }
 
@@ -48,6 +49,17 @@ function getDb() {
   return once(globalThis.careproofDb, startDb);
 }
 
+// PGlite 或分庫部署時，帳號狀態仍須向 Supabase 所在的資料庫查詢。
+function getPushAuthDb(db: Db) {
+  const url = process.env.PUSH_AUTH_DATABASE_URL;
+  if (!url) return db;
+  if (!globalThis.careproofPushAuthDb) {
+    globalThis.careproofPushAuthDb = openPg(url);
+    closeOnShutdown(globalThis.careproofPushAuthDb);
+  }
+  return globalThis.careproofPushAuthDb;
+}
+
 export function startReminderScheduler() {
   if (globalThis.careproofPushTimer) return;
   loadLocalEnv();
@@ -58,9 +70,10 @@ export function startReminderScheduler() {
     if (running) return;
     running = true;
     try {
-      await deliverDue(await getDb(), Date.now(), push.send);
+      const db = await getDb();
+      await deliverDue(db, Date.now(), push.send, getPushAuthDb(db));
     } catch {
-      console.error('本輪提醒排程未完成，請確認資料庫連線及遷移狀態。');
+      console.error('本輪提醒排程未完成，請確認資料庫遷移與 Supabase Auth 查詢權限。');
     } finally {
       running = false;
     }
@@ -122,7 +135,8 @@ async function startApp(): Promise<App> {
   const db = await getDb();
   console.log(`登入：Supabase Auth（${supabaseUrl}）`);
   const authenticator = createSupabaseAuthenticator({ url: supabaseUrl, publishableKey });
-  return createApp({ db, authenticator, push: phonePush() });
+  const push = phonePush();
+  return createApp({ db, authenticator, push, pushAuthDb: push ? getPushAuthDb(db) : db });
 }
 
 export function getApp(): Promise<App> {

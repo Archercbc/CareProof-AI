@@ -4,6 +4,14 @@ import { openPg, openPglite } from './db.js';
 import type { Db } from './db.js';
 import { migrate } from './migrate.js';
 
+/** 測試庫與 Supabase 主庫分離，只在空白測試庫模擬推播所需的 Auth 欄位。 */
+export async function seedPushUsers(db: Db) {
+  await db.exec(`create schema auth;
+    create table auth.users (id uuid primary key, created_at timestamptz default now(),
+      deleted_at timestamptz, banned_until timestamptz);
+    insert into auth.users (id) select auth_user_id from profiles`);
+}
+
 async function openTestPg(t: TestContext, adminUrl: string): Promise<Db> {
   const name = `careproof_test_${randomBytes(8).toString('hex')}`;
   const admin = openPg(adminUrl);

@@ -66,7 +66,7 @@ flowchart LR
 | `GET /api/auth/session` | 回這個 token 對應的帳號。 |
 | `GET /api/auth/demo-switch` | 回報展示模式的切換角色是否開啟。 |
 | `GET /api/reminders`、`POST /api/reminders` | 長輩本人讀取或儲存每天的提醒時間。小幫手僅向本人列出時程，不判斷是否已經服藥。 |
-| `POST /api/reminders/subscribe`、`/status`、`/unsubscribe`、`/test` | 以本人帳號綁定、查詢、取消或測試這台裝置的 Web Push 訂閱。常駐 Next.js 程序依台灣時間排程，Service Worker 接收通知。 |
+| `POST /api/reminders/subscribe`、`/status`、`/unsubscribe`、`/test` | 訂閱綁定本人 Auth ID 和帳號建立時間，查詢時比對端點與金鑰。Next.js 依台灣時間排程，送出前重查帳號、裝置和提醒。重試沿用同一事件識別碼，推播服務與 Service Worker 據此減少重複通知。 |
 | `GET /api/cases` | 依登入的專業人員與有效授權列出長輩的編號、姓名與年齡。只有具照護工作權限的居服員會看到「求助待接手」標記及優先排序，接手後標記消失。選卡後的個案請求帶入 `caseId`，後端再次檢查授權。 |
 | `GET /api/relationships` | 讀取該帳號可查的個案關係與資料分享狀態。 |
 | `POST /api/relationships/invite`、`POST /api/relationships/accept`、`POST /api/relationships/revoke`、`POST /api/relationships/notifications` | 建立邀請、驗證指定接收人、撤回分享、設定家屬的站內通知。 |
