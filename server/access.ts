@@ -3,7 +3,7 @@ import type { Account, AccessScope, DirectoryAccount, Invite, Link, Relationship
 import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import {
-  insertInvite, insertLink, listInvites, listLinks, setInviteStatus, setLinkNotifications,
+  insertInvite, insertLink, listInvites, listLinks, listSharedCases, setInviteStatus, setLinkNotifications,
   setLinkRevoked, type StoredInvite,
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
@@ -54,7 +54,7 @@ function makeLink(
   };
 }
 
-/** 目前只有一個個案，它的 owner 是 profiles 裡這個 id 的帳號；是不是本人只看 id，不看 role。 */
+/** 示範登入的長輩本人是王奶奶，API 只允許她管理預設個案。 */
 const ownerId = 'elder';
 
 /** 帳號目錄：個案本人以外的帳號。每次操作都從資料庫讀（交易內用 tx），不留啟動時的快取。 */
@@ -78,11 +78,11 @@ export function hasScope(link: Link | null, scope: AccessScope) {
   return link?.scopes.includes(scope) ?? false;
 }
 
-/** 種子用的初始授權連結：目錄裡除了醫療人員以外的帳號，30 天。profiles 要先種子。 */
-export async function initialLinks(db: Db, caseId: string, now: number): Promise<Link[]> {
+/** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
+export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[]): Promise<Link[]> {
   const directory = await readDirectory(db);
   return directory.accounts
-    .filter(({ role }) => role !== 'medical')
+    .filter(({ id, role }) => accountIds ? accountIds.includes(id) : role !== 'medical')
     .map((account) => makeLink(account, caseId, now, 30, false));
 }
 
@@ -131,6 +131,13 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
 
   function activeLink(accountId: string) {
     return activeLinkIn(db, accountId);
+  }
+
+  async function authorizedCases(account: Account) {
+    if (account.role === 'elder' || account.role === 'family') {
+      throw new DemoError(403, '此個案名單僅提供照護專業人員查閱。');
+    }
+    return listSharedCases(db, account.id, institution, new Date(now()).toISOString());
   }
 
   async function hasScopeIn(tx: Db, accountId: string, scope: AccessScope) {
@@ -248,5 +255,5 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     });
   }
 
-  return { accountForAuthUser, isOwner, requireOwner, relationships, activeLink, activeLinkIn, hasScopeIn, issue, accept, revoke, setNotifications };
+  return { accountForAuthUser, authorizedCases, isOwner, requireOwner, relationships, activeLink, activeLinkIn, hasScopeIn, issue, accept, revoke, setNotifications };
 }

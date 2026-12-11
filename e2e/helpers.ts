@@ -31,22 +31,34 @@ export async function submitCredentials(page: Page, username: string, password: 
   await page.getByRole('button', { name: '登入', exact: true }).click();
 }
 
-// 側邊欄顯示該帳號的姓名與角色標籤，而且個案資料（需要 token 的 /api/demo）已經載入；
-// 醫療人員在被邀請之前沒有個案，改檢查未授權畫面。
+export const caseList = (page: Page) => page.getByRole('list', { name: '已授權的長輩' });
+export const assignedCases = {
+  care: ['王奶奶', '陳伯伯', '林阿姨'],
+  coach: ['王奶奶', '陳伯伯', '李爺爺'],
+  medical: ['林阿姨', '李爺爺'],
+};
+
+// 專業帳號先載入已授權名單，選案前側欄不應顯示任何個案資料。
 export async function expectWorkspace(page: Page, role: Role) {
   const { name, label, home } = people[role];
   const account = page.locator('.sidebar__account');
   await expect(account).toContainText(name);
   await expect(account).toContainText(label);
-  await expect(mainNav(page).getByRole('button', { name: home, exact: true })).toBeVisible();
-  if (role === 'medical') {
+  if (role === 'care' || role === 'coach' || role === 'medical') {
     const main = page.getByRole('main');
-    await expect(main.getByRole('heading', { name: '尚未授權', exact: true })).toBeVisible();
-    await expect(main.getByRole('button', { name: '輸入邀請碼', exact: true })).toBeVisible();
+    await expect(main.getByRole('heading', { name: '服務個案', exact: true })).toBeVisible();
+    await expect(caseList(page).locator('strong')).toHaveText(assignedCases[role]);
+    await expect(main.getByText('輸入照護邀請碼', { exact: true })).toBeVisible();
     await expect(page.locator('.sidebar__case')).toHaveCount(0);
-  } else {
-    await expect(page.locator('.sidebar__case')).toContainText('CP-001');
+    return;
   }
+  await expect(mainNav(page).getByRole('button', { name: home, exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar__case')).toContainText('CP-001');
+}
+
+export async function openCase(page: Page, name: string) {
+  await caseList(page).getByRole('button', { name: new RegExp(name) }).click();
+  await expect(page.locator('.sidebar__case')).toContainText(name);
 }
 
 export async function signIn(page: Page, role: Role) {

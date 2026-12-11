@@ -4,19 +4,19 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Request, type Response } from '@playwright/test';
 import { demoPasswords } from '../web/demoAccounts';
 import {
-  expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openSignIn,
+  appOrigin, assignedCases, caseList, expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openCase, openSignIn,
   people, roleList, signIn, signOut, submitCredentials, supabasePublic, trackBearer,
 } from './helpers';
 
 // 必須經由 npm run test:e2e 執行（會先重設本機資料庫）；案例共用同一個個案的資料，順序有意義。
-// 每個案例各自登入；居服員登錄場次、醫療人員接受邀請的結果會留在共用的個案資料裡。
+// 每個案例各自登入；居服員登錄的場次會留在共用的個案資料裡。
 test.describe.configure({ mode: 'serial' });
 
 // 切換角色案例在頁面裡掛的觀察用欄位
 declare global {
   interface Window {
     curtainGap: boolean;
-    demoCalls: { authorization: string; sidebar: string }[];
+    workspaceCalls: { authorization: string; sidebar: string }[];
     focusTimer: number;
   }
 }
@@ -28,6 +28,12 @@ for (const role of roleList) {
     await page.getByRole('button', { name: new RegExp(`${people[role].label}\\s*${role}`) }).click();
     await page.getByRole('button', { name: '登入', exact: true }).click();
     await expectWorkspace(page, role);
+    if (role === 'care' || role === 'coach' || role === 'medical') {
+      await openCase(page, assignedCases[role][1]);
+      await expect(mainNav(page).getByRole('button', { name: people[role].home, exact: true })).toBeVisible();
+      await mainNav(page).getByRole('button', { name: '服務個案', exact: true }).click();
+      await expectWorkspace(page, role);
+    }
     await signOut(page);
   });
 }
@@ -77,12 +83,14 @@ test('在別處被登出：下一個操作回到登入頁並說明登入已失�
 
 test('居服員登錄的場次：重新整理後還在，教練登入也看得到', async ({ page }) => {
   await signIn(page, 'care');
+  await openCase(page, '王奶奶');
   await mainNav(page).getByRole('button', { name: '服務紀錄', exact: true }).click();
   await page.getByRole('button', { name: '登錄這一場', exact: true }).click();
   await expect(page.getByText('已登錄這一場，下方服務表與其他角色的場次清單會看得到。')).toBeVisible();
 
   await page.reload();
   await expectWorkspace(page, 'care');
+  await openCase(page, '王奶奶');
   await mainNav(page).getByRole('button', { name: '服務紀錄', exact: true }).click();
   await expect(page.getByRole('cell', { name: '2026-12-08', exact: true })).toBeVisible();
   await signOut(page);
@@ -90,32 +98,33 @@ test('居服員登錄的場次：重新整理後還在，教練登入也看得�
   await openSignIn(page);
   await submitCredentials(page, 'coach', demoPasswords.coach);
   await expectWorkspace(page, 'coach');
+  await openCase(page, '王奶奶');
   await expect(page.getByRole('button', { name: /12\/08/ })).toBeVisible();
 });
 
 test('展示模式：用側欄從長輩切換到居服員', async ({ page }) => {
-  // 每個 token 對應的帳號取自同一輪 /api/auth/session 的回應；/api/demo 的請求只能用已確認身份的 token，
+  // 每個 token 對應的帳號取自同一輪 /api/auth/session 的回應；個案名單與明細請求只能用已確認身份的 token，
   // 而且切換之後不會再出現長輩的 token
   const owners = new Map<string, string>();
-  const demoTokens: string[] = [];
-  let lastDemo: Response | undefined;
+  const workspaceTokens: string[] = [];
+  let lastWorkspace: Response | undefined;
   const bearerOf = (request: Request) => request.headers()['authorization']?.slice('Bearer '.length) ?? '';
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/api/demo') demoTokens.push(bearerOf(request));
+    if (['/api/demo', '/api/cases'].includes(new URL(request.url()).pathname)) workspaceTokens.push(bearerOf(request));
   });
   page.on('response', async (response) => {
     const path = new URL(response.url()).pathname;
-    if (path === '/api/demo') lastDemo = response;
+    if (['/api/demo', '/api/cases'].includes(path)) lastWorkspace = response;
     if (path !== '/api/auth/session' || !response.ok()) return;
     const body: { account: { username: string } | null } = await response.json();
     if (body.account) owners.set(bearerOf(response.request()), body.account.username);
   });
   await signIn(page, 'elder');
   // 頁面內的觀察：(1) 從點擊切換按鈕起到新工作台就緒之前，暖簾不能不在（點擊前長輩工作台的重繪不算）；
-  // (2) 每個 /api/demo 請求記下帶的 token 與當下側欄的文字；切換期間用密集的 focus 事件逼舊工作台（若還在）重新載入
+  // (2) 每個名單與明細請求記下帶的 token 與當下側欄的文字；切換期間用密集的 focus 事件逼舊工作台（若還在）重新載入
   await page.evaluate(() => {
     window.curtainGap = false;
-    window.demoCalls = [];
+    window.workspaceCalls = [];
     const sidebarText = () => document.querySelector('.sidebar__account')?.textContent ?? '';
     let clicked = false;
     document.addEventListener('click', () => { clicked = true; }, { capture: true, once: true });
@@ -124,8 +133,8 @@ test('展示模式：用側欄從長輩切換到居服員', async ({ page }) => 
     }).observe(document.body, { childList: true, subtree: true });
     const original = window.fetch;
     window.fetch = (input, init) => {
-      if (typeof input === 'string' && input === '/api/demo') {
-        window.demoCalls.push({ authorization: new Headers(init?.headers).get('authorization') ?? '', sidebar: sidebarText() });
+      if (typeof input === 'string' && ['/api/demo', '/api/cases'].includes(new URL(input, location.href).pathname)) {
+        window.workspaceCalls.push({ authorization: new Headers(init?.headers).get('authorization') ?? '', sidebar: sidebarText() });
       }
       return original.call(window, input, init);
     };
@@ -135,19 +144,20 @@ test('展示模式：用側欄從長輩切換到居服員', async ({ page }) => 
   await page.getByRole('region', { name: '展示模式・切換角色' }).getByRole('button', { name: '居服員' }).click();
   const body: { account: { username: string } | null } = await (await session).json();
   expect(body.account?.username).toBe('care');
-  await expectWorkspace(page, 'care');
+  await expect(page.locator('.sidebar__account')).toContainText(people.care.name);
   await page.evaluate(() => window.clearInterval(window.focusTimer));
+  await expectWorkspace(page, 'care');
   expect(await page.evaluate(() => window.curtainGap)).toBe(false);
 
-  await expect.poll(() => demoTokens.every((token) => owners.has(token))).toBe(true);
-  const users = demoTokens.map((token) => owners.get(token));
+  await expect.poll(() => workspaceTokens.every((token) => owners.has(token))).toBe(true);
+  const users = workspaceTokens.map((token) => owners.get(token));
   expect(users.at(-1)).toBe('care');
   // 長輩的請求都在前面，換成居服員之後不會再出現
   expect(users.indexOf('care')).toBeGreaterThan(users.lastIndexOf('elder'));
-  expect(lastDemo?.status()).toBe(200);
+  expect(lastWorkspace?.status()).toBe(200);
 
-  // 帶居服員 token 的 /api/demo 請求，發出當下側欄都不能還是長輩的工作台
-  const calls = await page.evaluate(() => window.demoCalls);
+  // 帶居服員 token 的名單與明細請求，發出當下側欄都不能還是長輩的工作台
+  const calls = await page.evaluate(() => window.workspaceCalls);
   const careCalls = calls.filter((call) => owners.get(call.authorization.slice('Bearer '.length)) === 'care');
   expect(careCalls.length).toBeGreaterThan(0);
   expect(careCalls.filter((call) => call.sidebar.includes('王奶奶'))).toEqual([]);
@@ -156,6 +166,7 @@ test('展示模式：用側欄從長輩切換到居服員', async ({ page }) => 
 test('access token 只送給同源的 /api 與 Supabase 的 /auth/v1', async ({ page }) => {
   const seen = trackBearer(page);
   await signIn(page, 'care');
+  await openCase(page, '王奶奶');
   await mainNav(page).getByRole('button', { name: '安全事件', exact: true }).click();
   await signOut(page);
   expect(seen.some(isAppApi)).toBe(true);
@@ -163,7 +174,7 @@ test('access token 只送給同源的 /api 與 Supabase 的 /auth/v1', async ({ 
   expect(elsewhere).toEqual([]);
 });
 
-test('醫療人員：長輩邀請、醫療人員用邀請碼接受後看得到個案', async ({ page }) => {
+test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到原名單', async ({ page, browser }) => {
   await signIn(page, 'elder');
   await mainNav(page).getByRole('button', { name: '照護團隊', exact: true }).click();
   await page.getByLabel('邀請對象').selectOption('medical');
@@ -172,14 +183,53 @@ test('醫療人員：長輩邀請、醫療人員用邀請碼接受後看得到�
   await expect(output).toBeVisible();
   const code = (await output.textContent())?.trim() ?? '';
   expect(code).not.toBe('');
-  await signOut(page);
 
-  await signIn(page, 'medical');
-  await mainNav(page).getByRole('button', { name: '照護團隊', exact: true }).click();
-  await page.getByPlaceholder('輸入邀請碼').fill(code);
-  await page.getByRole('button', { name: '接受邀請' }).click();
-  await expect(page.getByText('已加入照護團隊。')).toBeVisible();
-  await expect(page.locator('.sidebar__case')).toContainText('CP-001');
+  const medical = await browser.newPage({ baseURL: appOrigin });
+  try {
+    await signIn(medical, 'medical');
+    await medical.getByText('輸入照護邀請碼', { exact: true }).click();
+    await medical.getByPlaceholder('輸入邀請碼').fill(code);
+    await medical.getByRole('button', { name: '接受邀請' }).click();
+    await expect(medical.getByText('已接受照護邀請。')).toBeVisible();
+    await expect(caseList(medical).locator('strong')).toHaveText(['王奶奶', ...assignedCases.medical]);
+    await openCase(medical, '王奶奶');
+
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.locator('.team-person').filter({ hasText: people.medical.name }).getByRole('button', { name: '撤回授權' }).click();
+    await page.getByRole('button', { name: '確認撤回' }).click();
+    await expect(page.getByText('已撤回 ' + people.medical.name + ' 的授權。')).toBeVisible();
+    await medical.bringToFront();
+    await medical.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expectWorkspace(medical, 'medical');
+    await expect(medical.getByRole('status').filter({ hasText: '分享已撤回' })).toBeVisible();
+  } finally {
+    await medical.close();
+  }
+});
+
+test('居服員在名單看到新求助，接手後標記消失', async ({ page, browser, baseURL }) => {
+  await signIn(page, 'care');
+  const card = caseList(page).getByRole('button', { name: /王奶奶/ });
+  await expect(card).not.toContainText('求助待接手');
+  const elder = await browser.newPage({ baseURL });
+  try {
+    await signIn(elder, 'elder');
+    await elder.getByRole('button', { name: '我需要幫忙' }).click();
+    await expect(elder.getByText('通知已送出，等待接手')).toBeVisible();
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(card).toContainText('求助待接手');
+    await card.click();
+    const accept = page.getByRole('button', { name: '接手求助', exact: true });
+    await accept.click();
+    await expect(accept).toHaveCount(0);
+    await mainNav(page).getByRole('button', { name: '服務個案', exact: true }).click();
+    await expect(card).toBeVisible();
+    await expect(card).not.toContainText('求助待接手');
+  } finally {
+    await elder.close();
+  }
 });
 
 // 不讓 expect 把整個檔案內容或金鑰印進報告，所以只斷言布林值

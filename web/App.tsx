@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AuthSession, AuthorizedSnapshot, RelationshipView } from '../shared/access.js';
 import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { Assistant } from './Assistant';
-import { RequestError, onSessionRejected, post, problemText, request } from './client';
+import { casePath, RequestError, onSessionRejected, post, problemText, request } from './client';
+import { CaseDirectory } from './CaseDirectory';
 import { CareTeam } from './CareTeam';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
@@ -143,12 +144,29 @@ function Curtain({ role, leaving }: { role: Role; leaving: boolean }) {
   );
 }
 
-function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized }: {
+export type WorkspaceProps = {
   account: Account;
   demoSwitch: boolean;
   onSwitch: (role: Role) => void;
   onSignOut: () => Promise<void>;
   onUnauthorized: () => void;
+};
+
+function AccountWorkspace(props: WorkspaceProps) {
+  const [caseId, setCaseId] = useState<string>();
+  const [accessNotice, setAccessNotice] = useState('');
+  const professional = props.account.role === 'care' || props.account.role === 'coach' || props.account.role === 'medical';
+  const showCases = useCallback((notice = '') => {
+    setAccessNotice(notice);
+    setCaseId(undefined);
+  }, []);
+  if (professional && !caseId) return <CaseDirectory {...props} onOpen={setCaseId} accessNotice={accessNotice} />;
+  return <CaseWorkspace key={caseId} {...props} caseId={caseId} onCases={professional ? showCases : undefined} />;
+}
+
+function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorized, caseId, onCases }: WorkspaceProps & {
+  caseId?: string;
+  onCases?: (notice?: string) => void;
 }) {
   const { role } = account;
   const friendly = role === 'elder' || role === 'family';
@@ -162,6 +180,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
+  const mounted = useRef(false);
   const mutationInProgress = useRef(false);
   const workspace = useRef<HTMLElement>(null);
 
@@ -173,24 +192,33 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
       return true;
     }
     if (problem.status === 403) {
+      if (onCases) {
+        onCases(problem.message);
+        return true;
+      }
       setSnapshot(undefined);
       setChatOpen(false);
       setCaseState('unlinked');
       return true;
     }
     return false;
-  }, [onUnauthorized]);
+  }, [onUnauthorized, onCases]);
 
   const closeReportPrompt = useCallback(() => setOpenReport(false), []);
   const loadWorkspace = useCallback(async () => {
     if (mutationInProgress.current) return;
     const turn = ++sequence.current;
+    // 同案的任何一輪讀取被拒都要立即退出。切案後，舊工作區的回應才可以忽略。
+    function checkAccess(problem: unknown): never {
+      if (caseId && mounted.current && handleAccessError(problem)) ++sequence.current;
+      throw problem;
+    }
     const [data, relationships] = await Promise.allSettled([
-      request<AuthorizedSnapshot>('/api/demo'),
-      request<RelationshipView>('/api/relationships'),
+      request<AuthorizedSnapshot>(casePath('/api/demo', caseId)).catch(checkAccess),
+      request<RelationshipView>(casePath('/api/relationships', caseId)).catch(checkAccess),
     ]);
     if (turn !== sequence.current) return;
-    if (relationships.status === 'fulfilled') setTeam(relationships.value);
+    setTeam(relationships.status === 'fulfilled' ? relationships.value : undefined);
     if (data.status === 'fulfilled') {
       setSnapshot(data.value);
       setCaseState('ready');
@@ -199,15 +227,21 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
       setCaseState('failed');
       setError(problemText(data.reason));
     }
-  }, [handleAccessError]);
+  }, [handleAccessError, caseId]);
 
   useEffect(() => {
+    if (caseId) workspace.current?.focus();
+  }, [caseId]);
+
+  useEffect(() => {
+    mounted.current = true;
     void loadWorkspace();
     const refreshOnReturn = () => { if (document.visibilityState === 'visible') void loadWorkspace(); };
     const interval = window.setInterval(refreshOnReturn, 15_000);
     window.addEventListener('focus', refreshOnReturn);
     document.addEventListener('visibilitychange', refreshOnReturn);
     return () => {
+      mounted.current = false;
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸載時要對「當下」的 sequence 加一，讓還在飛的載入結果被丟棄；先存變數就拿不到最新值
       ++sequence.current;
       window.clearInterval(interval);
@@ -219,12 +253,15 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   async function perform<T>(operation: () => Promise<T>) {
     if (mutationInProgress.current) return undefined;
     mutationInProgress.current = true;
-    ++sequence.current;
+    const turn = ++sequence.current;
     setBusy(true);
     setError('');
     try {
-      return await operation();
+      const result = await operation();
+      return turn === sequence.current ? result : undefined;
     } catch (problem) {
+      // 切換個案會卸載舊工作區，舊操作不得重新查詢或關閉目前的個案。
+      if (turn !== sequence.current) return undefined;
       if (!(problem instanceof RequestError && problem.status === 401 && handleAccessError(problem))) {
         setError(problemText(problem));
         if (problem instanceof RequestError && problem.status === 403) {
@@ -239,23 +276,23 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   }
 
   async function runAction(input: ActionRequest) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/actions', input));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/actions', caseId), input));
     if (result) setSnapshot(result);
     return Boolean(result);
   }
 
   async function logSessions(entries: SessionDraft[]) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/sessions', { entries }));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/sessions', caseId), { entries }));
     if (result) setSnapshot(result);
     return Boolean(result);
   }
 
   function verify(versionId: string, mode: VerifyMode) {
-    return perform(() => post<VerifyResult>('/api/verify', { role, versionId, mode }));
+    return perform(() => post<VerifyResult>(casePath('/api/verify', caseId), { role, versionId, mode }));
   }
 
   async function review(versionId: string, note: string) {
-    const result = await perform(() => post<AuthorizedSnapshot>('/api/reviews', { versionId, note }));
+    const result = await perform(() => post<AuthorizedSnapshot>(casePath('/api/reviews', caseId), { versionId, note }));
     if (result) setSnapshot(result);
     return Boolean(result);
   }
@@ -312,6 +349,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
         account={account}
         page={page}
         onSelect={move}
+        onCases={onCases && (() => onCases())}
         caseLabel={snapshot ? { name: snapshot.person.name, detail: `${snapshot.person.age} 歲・${snapshot.person.id}` } : undefined}
         badges={badges}
         demoSwitch={demoSwitch}
@@ -334,7 +372,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
               )}
             </header>
           )}
-          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(rolePages[role][0].id)} />}
+          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} caseId={caseId} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(rolePages[role][0].id)} />}
           {page === 'team' && !team && <section className="card empty-state"><p role="status">尚未載入照護關係。</p><button className="button button--outline" type="button" onClick={() => void loadWorkspace()}>重新載入</button></section>}
           {page !== 'team' && caseState === 'unlinked' && (
             <section className="card access-welcome">
