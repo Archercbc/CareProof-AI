@@ -82,13 +82,15 @@ async function runSeed() {
   // 先確認遠端保護與必要變數，再動資料庫
   const { url, secretKey, passwordFor } = seedPreflight(process.env);
 
-  await withDb(async (db) => {
+  const results = await withDb(async (db) => {
     await runMigrate(db);
+    // 新案的示範授權只涵蓋建立授權當時已存在的 Auth 帳號。
+    const accounts = await ensureAuthUsers({ url, secretKey, passwordFor, profiles: demoProfiles });
     const seeded = await seedDemoCases(db, Date.now);
     console.log(`新建立 ${seeded.profiles} 筆帳號、${seeded.demo} 位長輩的示範資料、${seeded.access} 位長輩的初始授權。`);
+    return accounts;
   });
 
-  const results = await ensureAuthUsers({ url, secretKey, passwordFor, profiles: demoProfiles });
   for (const { username, outcome } of results) {
     console.log(`  ${emailOf(username)}：${outcome === 'created' ? '已建立' : '已更新'}`);
   }

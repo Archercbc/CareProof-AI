@@ -4,10 +4,11 @@ import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import {
   insertInvite, insertLink, listInvites, listLinks, listSharedCases, setInviteStatus, setLinkNotifications,
-  setLinkRevoked, type StoredInvite,
+  setLinkRevoked, setLinkScopes, type StoredInvite,
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
 import { DemoError } from './demo.js';
+import { readPushUsers } from './push-auth.js';
 
 export const defaultCaseId = 'CP-001';
 const inviteLifetime = 15 * 60 * 1000;
@@ -45,7 +46,8 @@ function makeLink(
     id: randomUUID(),
     account,
     caseId,
-    scopes: [...account.scopes],
+    // 協助設定提醒由本人逐一授權，重新邀請不能沿用。
+    scopes: account.scopes.filter((scope) => scope !== 'reminder-manage'),
     grantedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + days * day).toISOString(),
     notifications: account.role === 'family' && notifications,
@@ -79,14 +81,26 @@ export function hasScope(link: Link | null, scope: AccessScope) {
 }
 
 /** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
-export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[]): Promise<Link[]> {
+export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[], newCase = false): Promise<Link[]> {
+  let allowReminder = false;
+  if (newCase && caseId === defaultCaseId) {
+    // 兩人都必須是內建示範身分，並鎖到授權寫入完成，避免中途換綁。
+    const pair = await db.query<{ id: string; role: string; auth_user_id: string }>(
+      "select id, role, auth_user_id from profiles where id in ($1, 'family') for share", [ownerId]);
+    allowReminder = pair.length === 2 && pair.every((row) => demoProfiles.some((profile) =>
+      profile.id === row.id && profile.role === row.role && profile.authUserId === row.auth_user_id));
+  }
   const directory = await readDirectory(db);
   return directory.accounts
     .filter(({ id, role }) => accountIds ? accountIds.includes(id) : role !== 'medical')
-    .map((account) => makeLink(account, caseId, now, 30, false));
+    .map((account) => {
+      const link = makeLink(account, caseId, now, 30, false);
+      if (allowReminder && account.id === 'family') link.scopes.push('reminder-manage');
+      return link;
+    });
 }
 
-export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId) {
+export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId, authDb = db) {
   // 啟動時不寫入任何資料：示範資料與帳號由 npm run db:seed 建立
   if (!(await listProfiles(db)).some(({ id }) => id === ownerId)) {
     throw new Error(`profiles 裡沒有個案本人（id = ${ownerId}）的帳號；請先執行 npm run db:seed。`);
@@ -100,6 +114,47 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     if (!isOwner(account)) throw new DemoError(403, '只有個案本人可以管理分享授權。');
   }
 
+  // Supabase 可用相同 UUID 重建帳號。比對建立時間到微秒，舊畫面不得把同意套到新帳號。
+  async function checkReminderAccounts(conn: Db, familyId?: string, grantedLinkId?: string) {
+    const rows = await conn.query<{ id: string; elder: string; family: string; bound: string }>(
+      `select l.id, e.auth_user_id as elder, f.auth_user_id as family,
+         (extract(epoch from l.reminder_bound_at) * 1000000)::bigint::text as bound
+       from access_links l join profiles f on f.id = l.account_id join profiles e on e.id = $2
+       where l.case_id = $1 and f.role = 'family' and e.role = 'elder'
+         and l.revoked_at is null and ($3::text is null or f.id = $3)
+         and ($4::text is null or (l.id = $4 and 'reminder-manage' = any(l.scopes)))`,
+      [caseId, ownerId, familyId ?? null, grantedLinkId ?? null]);
+    if (!rows.length) return false;
+    const users = await readPushUsers(authDb === db ? conn : authDb, rows.flatMap(({ elder, family }) => [elder, family]))
+      .catch(() => null);
+    // 無法查核時仍須讓長輩檢視與撤回既有分享，但不讀寫提醒或新增同意。
+    if (!users) {
+      if (conn !== db) throw new DemoError(503, '暫時無法確認提醒帳號，請稍後再試。');
+      return false;
+    }
+    let valid = true;
+    for (const row of rows) {
+      const elder = users.get(row.elder);
+      const family = users.get(row.family);
+      if (!elder || !family) {
+        valid = false;
+        continue;
+      }
+      if (BigInt(elder) <= BigInt(row.bound) && BigInt(family) <= BigInt(row.bound)) continue;
+      valid = false;
+      if (conn === db) {
+        // 與提醒讀寫共用個案鎖，並以原連結編號避免重複清除重新同意的權限。
+        await db.transaction(async (tx) => {
+          await lockCase(tx, caseId);
+          await tx.query(`update access_links set scopes = array_remove(scopes, 'reminder-manage'),
+            id = gen_random_uuid()::text, reminder_bound_at = clock_timestamp()
+            where case_id = $1 and id = $2 and revoked_at is null`, [caseId, row.id]);
+        });
+      }
+    }
+    return valid;
+  }
+
   const mutate = <T>(fn: (tx: Db, links: Link[], invites: StoredInvite[], directory: Directory) => Promise<T>) =>
     db.transaction(async (tx) => {
       await lockCase(tx, caseId);
@@ -109,12 +164,12 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
 
   function linkStatus(link: Link): Link['status'] {
     if (link.revokedAt) return 'revoked';
-    return Date.parse(link.expiresAt) <= now() ? 'expired' : 'active';
+    return Date.parse(link.expiresAt) > now() ? 'active' : 'expired';
   }
 
   function inviteStatus(invite: StoredInvite): Invite['status'] {
     if (invite.status !== 'pending') return invite.status;
-    return Date.parse(invite.expiresAt) <= now() ? 'expired' : 'pending';
+    return Date.parse(invite.expiresAt) > now() ? 'pending' : 'expired';
   }
 
   function findActiveLink(links: Link[], directory: Directory, accountId: string) {
@@ -169,6 +224,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
   }
 
   async function relationships(account: Account, issued?: { id: string; code: string }) {
+    if (caseId === defaultCaseId && (isOwner(account) || account.role === 'family')) {
+      await checkReminderAccounts(db, isOwner(account) ? undefined : account.id);
+    }
     const directory = await readDirectory(db);
     return buildView(
       await listLinks(db, caseId, directory.find), await listInvites(db, caseId, directory.find), account, directory, issued,
@@ -230,7 +288,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       const link = links.find((item) => item.id === linkId && item.caseId === caseId);
       if (link && linkStatus(link) === 'active') {
         link.revokedAt = new Date(now()).toISOString();
-        await setLinkRevoked(tx, caseId, link.id, link.revokedAt);
+        if (!await setLinkRevoked(tx, caseId, link.id, link.revokedAt)) {
+          throw new DemoError(404, '授權已變更，請重新確認。');
+        }
         return buildView(links, invitations, account, directory);
       }
       const invite = invitations.find((item) => item.id === linkId && item.caseId === caseId);
@@ -243,17 +303,60 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     });
   }
 
+  async function setReminderAccess(account: Account, authUserId: string, linkId: string, enabled: boolean) {
+    requireOwner(account);
+    return mutate(async (tx, links, invitations, directory) => {
+      const [owner] = await tx.query("select id from profiles where id = $1 and auth_user_id = $2 and role = 'elder' for share",
+        [ownerId, authUserId]);
+      if (!owner || caseId !== defaultCaseId) throw new DemoError(403, '只有長輩本人能變更提醒授權。');
+      const link = links.find((item) => item.id === linkId);
+      if (!link || link.account.role !== 'family' || findActiveLink(links, directory, link.account.id) !== link) {
+        throw new DemoError(404, '找不到有效的家屬授權。');
+      }
+      if (enabled && !await checkReminderAccounts(tx, link.account.id)) {
+        throw new DemoError(403, '帳號已變更或停用，請重新確認照護關係。');
+      }
+      link.scopes = link.scopes.filter((scope) => scope !== 'reminder-manage');
+      if (enabled) link.scopes.push('reminder-manage');
+      // 換綁或變更角色會同時換掉連結識別碼，舊畫面的同意不能套用到新身分。
+      if (!await setLinkScopes(tx, caseId, link)) throw new DemoError(404, '家屬帳號已變更，請重新確認。');
+      return buildView(links, invitations, account, directory);
+    });
+  }
+
+  async function withFamilyReminders<T>(account: Account, authUserId: string,
+    operation: (tx: Db, owner: { id: string; authUserId: string }) => Promise<T>) {
+    const denied = () => new DemoError(403, '請由長輩在照護團隊開啟「協助設定提醒」。');
+    if (caseId !== defaultCaseId || account.role !== 'family') throw denied();
+    return db.transaction(async (tx) => {
+      // 和撤權共用個案鎖，取得鎖後再核對身分與有效期限。長輩帳號由伺服器決定。
+      await lockCase(tx, caseId);
+      const [owner] = await tx.query<{ id: string; authUserId: string }>(
+        `select e.id, e.auth_user_id as "authUserId" from profiles e, profiles f
+         where e.id = $1 and e.role = 'elder' and f.id = $2 and f.auth_user_id = $3 and f.role = 'family'
+         for update of e for share of f`, [ownerId, account.id, authUserId]);
+      if (!owner) throw denied();
+      const link = await activeLinkIn(tx, account.id);
+      if (!link || !hasScope(link, 'reminder-manage')
+        || !await checkReminderAccounts(tx, account.id, link.id)) throw denied();
+      return operation(tx, owner);
+    });
+  }
+
   async function setNotifications(account: Account, enabled: boolean) {
     return mutate(async (tx, links, invitations, directory) => {
       const link = findActiveLink(links, directory, account.id);
       if (account.role !== 'family' || !link) {
         throw new DemoError(403, '家屬可在個案分享授權有效時設定通知。');
       }
-      await setLinkNotifications(tx, caseId, link.id, enabled);
+      if (!await setLinkNotifications(tx, caseId, link.id, enabled)) {
+        throw new DemoError(404, '授權已變更，請重新確認。');
+      }
       link.notifications = enabled;
       return buildView(links, invitations, account, directory);
     });
   }
 
-  return { accountForAuthUser, authorizedCases, isOwner, requireOwner, relationships, activeLink, activeLinkIn, hasScopeIn, issue, accept, revoke, setNotifications };
+  return { accountForAuthUser, authorizedCases, isOwner, requireOwner, relationships, activeLink, activeLinkIn,
+    hasScopeIn, issue, accept, revoke, setNotifications, setReminderAccess, withFamilyReminders };
 }

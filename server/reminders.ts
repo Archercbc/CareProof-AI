@@ -36,17 +36,19 @@ export async function readReminders(db: Db, owner: Owner): Promise<Reminder[]> {
 }
 
 export async function saveReminders(db: Db, owner: Owner, reminders: Reminder[], previous = defaultReminders) {
-  await db.transaction(async (tx) => {
-    await lockOwner(tx, owner);
-    // 比對與寫入要在同一句 SQL 內完成，避免另一台裝置同時更新時遺失提醒。
-    const updated = await tx.query(
-      `insert into careproof_notify.settings as s (account_id, reminders) values ($1, $2)
-       on conflict (account_id) do update set reminders = excluded.reminders
-       where s.reminders = $3::jsonb returning account_id`,
-      [owner.id, JSON.stringify(reminders), JSON.stringify(previous)],
-    );
-    if (!updated.length) throw new DemoError(409, '另一台裝置已更新提醒。請按取消，確認最新時間後再修改。');
-  });
+  await db.transaction((tx) => saveRemindersIn(tx, owner, reminders, previous));
+}
+
+export async function saveRemindersIn(tx: Db, owner: Owner, reminders: Reminder[], previous: Reminder[]) {
+  await lockOwner(tx, owner);
+  // 比對與寫入要在同一句 SQL 內完成，避免家屬和長輩同時更新時互相覆蓋。
+  const updated = await tx.query(
+    `insert into careproof_notify.settings as s (account_id, reminders) values ($1, $2)
+     on conflict (account_id) do update set reminders = excluded.reminders
+     where s.reminders = $3::jsonb returning account_id`,
+    [owner.id, JSON.stringify(reminders), JSON.stringify(previous)],
+  );
+  if (!updated.length) throw new DemoError(409, '另一台裝置已更新提醒。請按取消，確認最新時間後再修改。');
 }
 
 export async function subscribePhone(db: Db, owner: Owner, phone: PhoneSubscription, authDb: AuthDb = db) {

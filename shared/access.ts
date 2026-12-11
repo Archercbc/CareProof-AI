@@ -12,6 +12,7 @@ export const scopeLabels = {
   'exercise-summary': '運動完成與缺測摘要',
   'exercise-detail': '場次明細與心率資料',
   'care-status': '照護進度摘要',
+  'reminder-manage': '協助設定喝水、運動與吃藥提醒',
   'care-workflow': '居服待辦、求助與回訪',
   'care-history': '照護事件與來源',
   'version-verify': '紀錄版本、查驗與具名紀錄',

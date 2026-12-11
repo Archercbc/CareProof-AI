@@ -1,9 +1,10 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { defaultCaseId, demoProfiles, initialLinks } from '../access.js';
-import { seedAccess } from '../db/access-store.js';
+import { seedAccessIn } from '../db/access-store.js';
+import { ensureCase } from '../db/cases.js';
 import type { Db } from '../db/db.js';
-import { seedDemo } from '../db/demo-store.js';
+import { seedDemoIn } from '../db/demo-store.js';
 import { seedProfiles } from '../db/profile-store.js';
 import { demoCaseSeeds, initialState, seedForCase, storedCaseSeed } from '../demo.js';
 import {
@@ -28,12 +29,17 @@ export async function seedCase(db: Db, now: () => number, caseId = defaultCaseId
 async function seedCaseRecords(db: Db, startedAt: number, caseId: string) {
   const createdAt = new Date(startedAt).toISOString();
   const seed = seedForCase(caseId);
-  const demo = await seedDemo(db, caseId, createdAt, () => initialState(seed), seed.person);
-  // 舊版自訂 caseId 可能撞到新示範編號，初始化授權要跟已存的個案走。
-  const saved = demo ? seed : await storedCaseSeed(db, caseId);
-  const links = await initialLinks(db, caseId, startedAt, saved.sharedWith);
-  const access = await seedAccess(db, caseId, createdAt, () => links);
-  return { demo, access };
+  // 建案與初始授權一起提交，避免另一個初始化程序搶先把新案當作舊案。
+  return db.transaction(async (tx) => {
+    const newCase = await ensureCase(tx, caseId, createdAt);
+    const demo = await seedDemoIn(tx, caseId, initialState(seed), seed.person);
+    const access = await seedAccessIn(tx, caseId, createdAt, async () => {
+      // 舊版自訂 caseId 可能撞到新示範編號，初始化授權要跟已存的個案走。
+      const saved = demo ? seed : await storedCaseSeed(tx, caseId);
+      return initialLinks(tx, caseId, startedAt, saved.sharedWith, newCase);
+    });
+    return { demo, access };
+  });
 }
 
 export async function seedDemoCases(db: Db, now: () => number) {
