@@ -280,7 +280,7 @@ test('內文上限 8192 位元組：剛好可以、多一個位元組被拒、Co
   assert.equal((await post(jsonOfSize(9000), { 'Content-Length': '10' })).status, 413);
 });
 
-test('內文超過上限就中止讀取：永遠不結束的串流回 413，而且只讀了有限幾塊', { timeout: 2000 }, async (t) => {
+test('內文超過上限就中止讀取', async (t) => {
   const api = await fixture(t);
   const chunk = new Uint8Array(1024).fill(97);
   let pulls = 0;
@@ -293,15 +293,18 @@ test('內文超過上限就中止讀取：永遠不結束的串流回 413，而�
       else controller.enqueue(chunk);
     },
   });
-  const response = await api.send('/relationships/notifications', {
-    method: 'POST',
-    headers: { ...bearer('test:' + authUserOf('family')), ...jsonHeaders },
-    body: endless,
-    duplex: 'half',
+  // 只計算處理串流的時間，避免 PGlite 建庫與載入示範資料占用時限。
+  await t.test('永遠不結束的串流回 413，而且只讀了有限幾塊', { timeout: 2000 }, async () => {
+    const response = await api.send('/relationships/notifications', {
+      method: 'POST',
+      headers: { ...bearer('test:' + authUserOf('family')), ...jsonHeaders },
+      body: endless,
+      duplex: 'half',
+    });
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: '請縮短輸入內容。' } satisfies ApiError);
+    assert(pulls <= 12, '讀了 ' + pulls + ' 塊');
   });
-  assert.equal(response.status, 413);
-  assert.deepEqual(await response.json(), { error: '請縮短輸入內容。' } satisfies ApiError);
-  assert(pulls <= 12, '讀了 ' + pulls + ' 塊');
 });
 
 test('once：並行呼叫兩次只執行一次，成功後不再執行', async () => {

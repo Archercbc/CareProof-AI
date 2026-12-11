@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+// Headless Shell 沒有系統通知服務，這個案例需要使用完整的無頭 Chromium。
+test.use({ channel: 'chromium' });
+
 test('關閉所有 CareProof 分頁後，背景推播仍會顯示提醒', async ({ page, context }) => {
   await page.goto('/');
   const origin = new URL(page.url()).origin;
