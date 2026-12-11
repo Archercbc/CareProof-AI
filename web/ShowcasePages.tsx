@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentEntry, DataCheck, DemoSnapshot, IntakeRecord, Role } from '../shared/demo.js';
 import { Icon, type IconName } from './icon';
 import { compactDate } from './sessionAnalytics';
-import { Badge, CardTitle, CountUp, displayTime, gapPhrase, offset, roles, Seal } from './ui';
+import { Badge, CardTitle, CountUp, displayTime, gapPhrase, offset, roles, Seal, stopPhrase } from './ui';
 import { qualityLabels } from './WorkflowViews';
 
 const stages: { title: string; icon: IconName; caption: string }[] = [
@@ -37,14 +37,23 @@ const dispatch: Record<DataCheck, { role: Role; text: string; human?: boolean }[
   ],
 };
 
+// 資料情況之外，長輩自述疲累而中止的場次另外交給居服員回訪；重複上傳已排除，不再派工
+function dispatchFor(record: IntakeRecord, snapshot: DemoSnapshot) {
+  const session = snapshot.sessions.find((item) => item.id === record.sessionId);
+  const base = dispatch[record.check];
+  if (session?.stopReason !== 'fatigue' || record.check === 'duplicate') return base;
+  return [...base, { role: 'care' as const, text: '自述疲累中止，交由居服員下次回訪確認', human: true }];
+}
+
 function reportsFor(record: IntakeRecord, snapshot: DemoSnapshot) {
   const session = snapshot.sessions.find((item) => item.id === record.sessionId);
   const minutes = session?.durationMinutes ?? 0;
   switch (record.check) {
     case 'complete': {
       const reading = session?.avgBpm == null ? '' : `${session.samples.length === 1 ? '單點' : '平均'}心率 ${session.avgBpm} bpm。`;
+      const stop = session ? stopPhrase(session) : null;
       return [
-        `這次運動了 ${minutes} 分鐘，已收到心跳紀錄。`,
+        session?.stopReason === 'fatigue' ? `${stop}。先停下來休息是對的，居服員下次來會再關心。` : `這次運動了 ${minutes} 分鐘，已收到心跳紀錄。`,
         `${record.sessionId} 完成 ${minutes}/${session?.targetMinutes ?? minutes} 分鐘。${record.handling}。`,
         `${record.sessionId}，來源為${record.device}。${reading}`,
       ];
@@ -153,7 +162,7 @@ export function DataFlow({ snapshot }: { snapshot: DemoSnapshot }) {
             <article className="pipeline-step">
               <h3><span>3</span>Agent 派工</h3>
               <ul className="dispatch">
-                {dispatch[record.check].map((item) => (
+                {dispatchFor(record, snapshot).map((item) => (
                   <li key={item.text}><Seal role={item.role} size="sm" /><span>{item.text}</span>{item.human ? <Badge tone="amber">交給人</Badge> : <Badge tone="teal">自主完成</Badge>}</li>
                 ))}
               </ul>

@@ -1,0 +1,29 @@
+/* 站內事件依性質標色，日期和事件標籤與照護接手狀態一起呈現。 */
+.family-agent__inbox { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; }
+.family-note { padding: 12px 14px; border: 1px solid var(--line); border-left: 4px solid #cfc7b5; border-radius: 9px; background: var(--white); }
+.family-note--urgent { border-left-color: var(--red); background: var(--red-light); }
+.family-note--watch { border-left-color: var(--amber); background: #fdf6e8; }
+.family-note__meta { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.family-note h3 { margin-top: 7px; font-size: 16px; font-weight: 780; }
+.family-note p { margin-top: 5px; line-height: 1.65; }
+.family-note__suggestion { margin-top: 7px; padding-top: 8px; border-top: 1px dashed var(--line); line-height: 1.55; }
+.family-agent__care { margin-top: 15px; line-height: 1.6; }
+.family-agent__care h3 { font-size: 15px; }
+.family-agent__history summary, .family-agent__sources summary { cursor: pointer; color: var(--teal-dark); font-weight: 700; }
+.family-agent__history summary .badge { margin-left: 6px; }
+
+/* 問答區 */
+.family-agent__chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.family-agent__chips .button { min-height: 36px; border-radius: 999px; font-size: 13px; }
+.family-agent__form { display: flex; align-items: flex-end; gap: 10px; margin-top: 14px; }
+.family-agent__form .field { flex: 1; }
+.family-agent__chat { display: grid; gap: 12px; margin: 16px 0 0; padding: 0; list-style: none; }
+.family-agent__chat:empty { display: none; }
+.family-chat__question { justify-self: end; margin-left: auto; width: fit-content; max-width: 80%; padding: 8px 12px; border-radius: 12px 12px 3px 12px; background: var(--amber-light); }
+.family-chat__answer { margin-top: 7px; max-width: 90%; padding: 10px 13px; border: 1px solid var(--line); border-radius: 12px 12px 12px 3px; background: #f6f8f2; line-height: 1.7; }
+.family-agent__sources { margin-top: 8px; font-size: 13px; }
+
+@media (max-width: 760px) {
+  .family-agent__form { flex-direction: column; align-items: stretch; }
+  .family-agent .dashboard-grid--two { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,42 @@
+.coach-agent__priority { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.coach-agent__risk { padding-top: 2px; }
+.coach-agent__risk p { margin: 8px 0; line-height: 1.6; }
+.coach-agent__next h3 { margin: 0 0 8px; font-size: 15px; }
+.coach-agent__reasons { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+.coach-agent__links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.coach-agent__disclosure { margin-top: 14px; }
+.coach-agent__disclosure summary,
+.coach-agent__trend summary,
+.coach-agent__evidence summary { cursor: pointer; font-weight: 650; }
+.coach-agent__disclosure > ul { margin-top: 10px; }
+.coach-agent__trend > summary { font-size: 16px; }
+.coach-agent__subhead { margin: 18px 0 8px; font-size: 15px; }
+.coach-agent__weeks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.coach-agent__weeks li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
+.coach-agent__weeks li span:not([class]) { color: var(--muted); }
+.coach-agent__charts { margin-top: 18px; }
+.coach-agent__findings,
+.coach-agent__recs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.coach-agent__finding,
+.coach-agent__rec {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--teal);
+  border-radius: 10px;
+  background: var(--white);
+}
+.coach-agent__finding--urgent { border-left-color: var(--red); }
+.coach-agent__finding--watch { border-left-color: var(--amber); }
+.coach-agent__finding-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.coach-agent__detail { font-size: 14px; line-height: 1.6; }
+.coach-agent__evidence,
+.coach-agent__why,
+.coach-agent__tracking-detail { color: var(--muted); font-size: 13px; }
+.coach-agent__evidence ul { margin: 4px 0 0; padding-left: 1.2em; }
+.coach-agent__tracking-detail { display: block; margin-top: 4px; font-weight: 400; }
+
+@media (max-width: 740px) {
+  .coach-agent__priority { grid-template-columns: 1fr; }
+}

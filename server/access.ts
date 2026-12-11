@@ -7,7 +7,9 @@ import {
   setLinkRevoked, type StoredInvite,
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
-import { DemoError } from './demo.js';
+import { caseRisk, DemoError } from './demo.js';
+import { riskOrder } from '../shared/risk.js';
+import type { CaseSummary } from '../shared/access.js';
 
 export const defaultCaseId = 'CP-001';
 const inviteLifetime = 15 * 60 * 1000;
@@ -137,7 +139,14 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     if (account.role === 'elder' || account.role === 'family') {
       throw new DemoError(403, '此個案名單僅提供照護專業人員查閱。');
     }
-    return listSharedCases(db, account.id, institution, new Date(now()).toISOString());
+    const cards = await listSharedCases(db, account.id, institution, new Date(now()).toISOString());
+    // 求助是否計入由 listSharedCases 依授權決定，沒有權限的角色看不到求助造成的等級變化
+    const ranked: CaseSummary[] = await Promise.all(cards.map(async ({ exerciseDetail, ...card }) => {
+      const { level, reasons } = await caseRisk(db, card.id, { pendingHelp: card.pendingHelp, exerciseDetail });
+      return { ...card, risk: level, riskReasons: reasons };
+    }));
+    return ranked.sort((a, b) => riskOrder[a.risk] - riskOrder[b.risk]
+      || Number(Boolean(b.pendingHelp)) - Number(Boolean(a.pendingHelp)) || a.id.localeCompare(b.id));
   }
 
   async function hasScopeIn(tx: Db, accountId: string, scope: AccessScope) {

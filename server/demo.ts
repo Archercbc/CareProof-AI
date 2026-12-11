@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   ActionRequest,
   AgentEntry,
@@ -19,6 +20,7 @@ import type {
   VerifyResult,
   Version,
 } from '../shared/demo.js';
+import { assessRisk, type RiskAssessment } from '../shared/risk.js';
 import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import { loadDemo, resetDemo, saveDemo } from './db/demo-store.js';
@@ -45,8 +47,12 @@ type SessionSpec = {
   gap?: Session['gap'];
   load?: number;
   rpe?: number;
-  // 心率超過上限時提早停止的分鐘
+  // 提早停止的分鐘
   stopAt?: number;
+  // 停止原因，預設為心率超過上限
+  stopReason?: 'heart-rate' | 'fatigue';
+  // 長輩當下的自述
+  selfReport?: string;
 };
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
@@ -69,8 +75,11 @@ const strengthPlan: Omit<StrengthSet, 'sets'>[] = [
 ];
 
 function makeSession(spec: SessionSpec): Session {
-  const { sequence, equipment, gap = null, load = 2, stopAt } = spec;
-  const durationMinutes = stopAt ?? spec.durationMinutes;
+  const { sequence, equipment, gap = null, load = 2, stopAt: stopMinute } = spec;
+  // 疲累中止：心率沒超標，但後段踩速下降、心率與血氧緩慢變差
+  const fatigue = Boolean(stopMinute) && spec.stopReason === 'fatigue';
+  const stopAt = fatigue ? undefined : stopMinute;
+  const durationMinutes = stopMinute ?? spec.durationMinutes;
   const planned = spec.durationMinutes;
   const base = 72 + sequence % 4;
   // 確定性的小幅擺動，讓曲線像真實紀錄但每次啟動都一致
@@ -80,7 +89,8 @@ function makeSession(spec: SessionSpec): Session {
   const samples: Sample[] = Array.from({ length: durationMinutes + 1 }, (_, minute) => {
     const warm = Math.min(1, 0.55 + minute * 0.15);
     const cool = minute > planned - 2 ? 0.7 : 1;
-    const effort = warm * cool;
+    const fade = fatigue && minute > 7 ? 1 - (minute - 7) * 0.06 : 1;
+    const effort = warm * cool * fade;
     const missing = Boolean(gap && minute >= gap.fromMinute && minute < gap.toMinute);
     let rpm: number | null = null;
     let watts: number;
@@ -102,9 +112,11 @@ function makeSession(spec: SessionSpec): Session {
     }
 
     // 提早停止的場次心率持續爬升，第 9 分鐘首次超過上限
+    const drift = fatigue && minute > 6 ? (minute - 6) * 3 : 0;
     const bpm = stopAt
       ? Math.round(base + 25 + minute * 3 + wobble(minute))
-      : Math.round(base + (mets - 1) * 13 * Math.min(1, 0.6 + minute * 0.12) + wobble(minute));
+      : Math.round(base + (mets - 1) * 13 * Math.min(1, 0.6 + minute * 0.12) + wobble(minute) + drift);
+    const fatigueSpo2 = fatigue ? (minute > 9 ? 3 : minute > 7 ? 2 : 0) : 0;
     return {
       minute,
       bpm: missing ? null : bpm,
@@ -112,7 +124,7 @@ function makeSession(spec: SessionSpec): Session {
       watts,
       resistance,
       mets: round1(mets),
-      spo2: missing ? null : 97 - (effort > 0.95 && minute % 4 === 0 ? 1 : 0) - (stopAt && minute > 6 ? 1 : 0),
+      spo2: missing ? null : 97 - (effort > 0.95 && minute % 4 === 0 ? 1 : 0) - (stopAt && minute > 6 ? 1 : 0) - fatigueSpo2,
     };
   });
 
@@ -151,8 +163,8 @@ function makeSession(spec: SessionSpec): Session {
     after: {
       systolic: before.systolic + (stopAt ? 10 : 6 + sequence % 3),
       diastolic: before.diastolic + 2,
-      bpm: base + (stopAt ? 22 : 9 + sequence % 4),
-      spo2: 97,
+      bpm: base + (stopAt ? 22 : fatigue ? 26 : 9 + sequence % 4),
+      spo2: fatigue ? 95 : 97,
     },
     strength: equipment === 'strength'
       ? strengthPlan.map((item) => ({
@@ -162,13 +174,18 @@ function makeSession(spec: SessionSpec): Session {
         eccentricKg: item.eccentricKg + progress,
       }))
       : [],
-    stoppedEarly: Boolean(stopAt),
+    stoppedEarly: Boolean(stopMinute),
+    stopReason: stopMinute ? (fatigue ? 'fatigue' : 'heart-rate') : null,
+    selfReport: spec.selfReport ?? null,
   };
 }
 
-const scenario = makeSession({ sequence: 12, date: '2026-11-18', equipment: 'cycle', durationMinutes: 20, gap: { fromMinute: 8, toMinute: 12 } });
+// 主範例：奶奶騎到一半心跳很快、覺得很喘，所以停止。不是缺資料。
+const scenario = makeSession({
+  sequence: 12, date: '2026-11-18', equipment: 'cycle', durationMinutes: 20, rpe: 8,
+  stopAt: 11, stopReason: 'heart-rate', selfReport: '心跳好快、很喘，沒辦法繼續運動。',
+});
 const nextSession = makeSession({ sequence: 13, date: '2026-11-19', equipment: 'cycle', durationMinutes: 20 });
-const stoppedSession = makeSession({ sequence: 7, date: '2026-11-12', equipment: 'cycle', durationMinutes: 20, load: 3, rpe: 6, stopAt: 10 });
 const mismatchSession = makeSession({ sequence: 10, date: '2026-11-16', time: '15:10', equipment: 'arm', durationMinutes: 15, rpe: 7 });
 const sessions = [
   nextSession,
@@ -177,10 +194,10 @@ const sessions = [
   mismatchSession,
   makeSession({ sequence: 9, date: '2026-11-14', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
   makeSession({ sequence: 8, date: '2026-11-13', time: '10:20', equipment: 'strength', durationMinutes: 18, rpe: 5 }),
-  stoppedSession,
+  makeSession({ sequence: 7, date: '2026-11-12', equipment: 'cycle', durationMinutes: 20, load: 2, rpe: 4 }),
   makeSession({ sequence: 6, date: '2026-11-10', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
   makeSession({ sequence: 5, date: '2026-11-09', time: '15:10', equipment: 'arm', durationMinutes: 12, targetMinutes: 15, rpe: 3 }),
-  makeSession({ sequence: 4, date: '2026-11-08', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20, gap: { fromMinute: 8, toMinute: 10 } }),
+  makeSession({ sequence: 4, date: '2026-11-08', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
   makeSession({ sequence: 3, date: '2026-11-06', time: '10:20', equipment: 'strength', durationMinutes: 15, targetMinutes: 18, rpe: 4 }),
   makeSession({ sequence: 2, date: '2026-11-04', equipment: 'cycle', durationMinutes: 16, targetMinutes: 20, rpe: 3 }),
   makeSession({ sequence: 1, date: '2026-11-02', equipment: 'cycle', durationMinutes: 15, targetMinutes: 20, load: 1, rpe: 3 }),
@@ -210,14 +227,14 @@ const baselines: Baseline[] = [
 const alerts: SafetyAlert[] = [
   {
     id: 'ALT-01',
-    sessionId: stoppedSession.id,
-    time: '2026-11-12T09:49:00+08:00',
+    sessionId: scenario.id,
+    time: '2026-11-18T09:51:00+08:00',
     level: 'stop',
-    title: '運動中心率超過安全上限',
-    detail: `第 9 分鐘心率 ${stoppedSession.samples[9].bpm}，高於醫療團隊設定的上限 ${plan.bpmCeiling}。設備提示停止，奶奶於第 10 分鐘停止並休息（最高 ${stoppedSession.peakBpm}）。`,
+    title: '心跳很快、很喘，運動中途停止',
+    detail: `騎到第 ${scenario.durationMinutes} 分鐘心率 ${scenario.peakBpm}，高於上限 ${plan.bpmCeiling}。奶奶表示「${scenario.selfReport}」，設備提示停止。`,
     rule: `心率高於 ${plan.bpmCeiling} → 畫面提示停止運動，並直接通知指定居服員（不等待 Agent）`,
     notified: caregiver,
-    resolution: '居服員 15 分鐘內電話關懷，奶奶表示無不適。阻力回到 2，留待回診時由醫療人員檢視。',
+    resolution: '待居服員確認當下喘的情形，並回報教練是否降低下次強度。',
   },
   {
     id: 'ALT-02',
@@ -238,10 +255,6 @@ const intake: IntakeRecord[] = [
     handling: '來源、單位與時間齊全，通過檢查', display: '納入三類報表與趨勢比較',
   },
   {
-    id: 'INT-02', receivedAt: '2026-11-18T10:00:02+08:00', device: `${device}＋心率手環`, sessionId: scenario.id, check: 'gap',
-    handling: '保留有效資料，標記第 8–12 分鐘心率缺測', display: '明確顯示缺口，不自行補成正常數值',
-  },
-  {
     id: 'INT-03', receivedAt: '2026-11-16T15:26:40+08:00', device: `${devices.arm}＋心率手環`, sessionId: mismatchSession.id, check: 'time-mismatch',
     handling: '手搖機與手環時鐘相差 3 分鐘，保留兩邊原始時間', display: '分開呈現，人員確認後再同步比較',
   },
@@ -257,28 +270,28 @@ const intake: IntakeRecord[] = [
 
 const initialAgentLog: AgentEntry[] = [
   {
-    id: 'AG-01', time: '2026-11-12T09:49:02+08:00', agent: 'care', kind: 'rule', title: '安全流程：心率超過上限',
-    detail: `設備提示停止運動，直接通知${caregiver}，安全流程不等待 Agent。`,
+    id: 'AG-01', time: '2026-11-18T09:51:02+08:00', agent: 'care', kind: 'rule', title: '安全流程：心率超過上限',
+    detail: `奶奶表示心跳好快、很喘。設備提示停止運動，直接通知${caregiver}，安全流程不等待 Agent。`,
   },
   {
-    id: 'AG-02', time: '2026-11-12T10:04:00+08:00', agent: 'care', kind: 'human', title: '居服員電話關懷',
-    detail: '確認奶奶無不適並記錄處理結果，留待醫療人員回診檢視。',
+    id: 'AG-02', time: '2026-11-18T10:04:00+08:00', agent: 'care', kind: 'human', title: '待居服員確認',
+    detail: '尚未電話確認。下一次訪視要問當時喘的感覺，並看要不要降低強度。',
   },
   {
     id: 'AG-03', time: '2026-11-16T15:27:05+08:00', agent: 'coach', kind: 'agent', title: '標記手搖機時間不一致',
     detail: `${mismatchSession.id} 的手環與設備時間相差 3 分鐘，暫不做心率與功率同步比較。`,
   },
   {
-    id: 'AG-04', time: '2026-11-18T10:00:05+08:00', agent: 'coach', kind: 'agent', title: `標記 ${scenario.id} 心率不完整`,
-    detail: '心率趨勢比較排除這一場；運動時間、功率與作功仍照常計入。',
+    id: 'AG-04', time: '2026-11-18T10:00:05+08:00', agent: 'coach', kind: 'agent', title: `標記 ${scenario.id} 中途停止`,
+    detail: `心跳升到 ${scenario.peakBpm}，超過上限 ${plan.bpmCeiling}，第 ${scenario.durationMinutes} 分鐘停止。下次先不要加阻力。`,
   },
   {
     id: 'AG-05', time: '2026-11-18T10:00:06+08:00', agent: 'elder', kind: 'agent', title: '產生今日成果摘要',
-    detail: '以白話說明完成 20 分鐘、強度約等於平地快走；心率空白 4 分鐘，原因尚未確認。',
+    detail: `以白話說明今天騎了 ${scenario.durationMinutes} 分鐘，心跳很快、很喘，先停下來是對的。`,
   },
   {
-    id: 'AG-06', time: '2026-11-18T10:00:07+08:00', agent: 'family', kind: 'agent', title: '更新家屬摘要',
-    detail: '告知「這段沒有心率資料，原因尚未確認」，不推測健康狀況。',
+    id: 'AG-06', time: '2026-11-18T10:00:07+08:00', agent: 'family', kind: 'agent', title: '主動通知家屬',
+    detail: `奶奶今天騎到第 ${scenario.durationMinutes} 分鐘說「${scenario.selfReport}」設備已請她停下。不是資料不見。`,
   },
   {
     id: 'AG-07', time: '2026-11-18T10:00:08+08:00', agent: 'medical', kind: 'agent', title: '整理長期摘要與來源',
@@ -291,7 +304,7 @@ const initialAgentLog: AgentEntry[] = [
 ];
 
 const importedAt = '2026-11-18T10:00:02+08:00';
-const initialDescription = '匯入運動紀錄並標記第 8 至 12 分鐘心率缺測';
+const initialDescription = '匯入運動紀錄：心跳很快、很喘，第 11 分鐘停止';
 
 type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts' | 'intake' | 'agentLog'> & {
   scenario: Session;
@@ -308,15 +321,35 @@ function makeCaseSeeds(): CaseSeed[] {
     { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '上肢活動追蹤（虛構）', equipment: 'arm', minutes: 15, sharedWith: ['care', 'medical'] },
     { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength', minutes: 18, sharedWith: ['coach', 'medical'] },
   ] as const;
-  const additional = profiles.map(({ equipment, minutes, weightKg, sharedWith, ...person }, index) => {
+  const additional = profiles.map<CaseSeed>(({ equipment, minutes, weightKg, sharedWith, ...person }, index) => {
     const sequence = (index + 1) * 100;
     const spec = { equipment, weightKg, durationMinutes: minutes };
-    const first = makeSession({ ...spec, sequence, date: '2026-11-18' });
-    const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19' });
+    // 陳伯伯是缺測範例，不放在王奶奶身上
+    const gapped = person.id === 'CP-002';
+    const first = makeSession({ ...spec, sequence, date: '2026-11-18', ...(gapped ? { gap: { fromMinute: 8, toMinute: 12 } } : {}) });
+    // 李爺爺為「緊急」範例：最近一場心率超過上限而停止
+    const urgent = person.id === 'CP-004';
+    const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19', ...(urgent ? { stopAt: 10, rpe: 7 } : {}) });
+    const caseAlerts: SafetyAlert[] = urgent ? [{
+      id: 'ALT-01',
+      sessionId: next.id,
+      time: '2026-11-19T09:50:00+08:00',
+      level: 'stop',
+      title: '運動中心率超過安全上限',
+      detail: `第 ${next.durationMinutes} 分鐘心率 ${next.peakBpm}，高於上限 ${plan.bpmCeiling}，設備提示停止。`,
+      rule: `心率高於 ${plan.bpmCeiling} → 畫面提示停止運動，並直接通知指定居服員（不等待 Agent）`,
+      notified: caregiver,
+      resolution: '待醫療人員確認是否調整重量。',
+    }] : [];
     return {
       person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
       plan: { ...plan, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
-      baselines: [], alerts: [], intake: [], agentLog: [], description: '匯入居家運動示範紀錄',
+      baselines: [], alerts: caseAlerts,
+      intake: gapped ? [{
+        id: 'INT-02', receivedAt: '2026-11-18T10:00:02+08:00', device: `${devices[equipment]}＋心率手環`, sessionId: first.id, check: 'gap',
+        handling: '保留有效資料，標記第 8–12 分鐘心率缺測', display: '明確顯示缺口，不自行補成正常數值',
+      }] : [],
+      agentLog: [], description: gapped ? '匯入運動紀錄並標記心率缺測' : '匯入居家運動示範紀錄',
     };
   });
   return [{
@@ -341,16 +374,16 @@ const careSteps = {
     to: 'accepted',
     time: '2026-11-19T09:00:00+08:00',
     title: '居服員已接手',
-    detail: '已接受配戴確認待辦，準備於訪視時查核。',
+    detail: '已接受回訪確認待辦，準備於下次回訪時查核。',
     requirement: '有待接手的本人回報時才能接手。',
   },
   adjust: {
     from: 'accepted',
     to: 'adjusted',
     time: '2026-11-19T09:10:00+08:00',
-    title: '已協助重新配戴',
-    detail: '居服員補登已協助重新配戴，安排下一場運動後回訪。',
-    requirement: '請先接手待辦，再登記配戴處理。',
+    title: '已記錄回訪重點',
+    detail: '居服員已記錄回訪重點，安排下一場運動後再訪。',
+    requirement: '請先接手待辦，再記錄回訪重點。',
   },
   followup: {
     from: 'adjusted',
@@ -358,7 +391,7 @@ const careSteps = {
     time: '2026-11-19T10:05:00+08:00',
     title: '已完成回訪',
     detail: '居服員已核對下一場運動紀錄。',
-    requirement: '請先登記配戴處理，再記錄下一場回訪。',
+    requirement: '請先記錄回訪重點，再記錄下一場回訪。',
   },
   close: {
     from: 'followup',
@@ -485,7 +518,11 @@ export function initialState(seed: CaseSeed = demoCaseSeeds[0]): DemoState {
     time: importedAt,
     actor: seed.scenario.source,
     title: '運動紀錄已匯入',
-    detail: seed.scenario.missingMinutes
+    detail: seed.scenario.stopReason === 'heart-rate'
+      ? `目標 ${seed.scenario.targetMinutes} 分鐘，第 ${seed.scenario.durationMinutes} 分鐘因心跳很快、很喘而停止。長輩表示：「${seed.scenario.selfReport ?? ''}」`
+      : seed.scenario.stopReason === 'fatigue'
+      ? `目標 ${seed.scenario.targetMinutes} 分鐘，第 ${seed.scenario.durationMinutes} 分鐘中止。長輩表示：「${seed.scenario.selfReport ?? ''}」`
+      : seed.scenario.missingMinutes
       ? `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率缺測 ${seed.scenario.missingMinutes} 分鐘。保留原始缺口。`
       : `運動完成 ${seed.scenario.durationMinutes} 分鐘，心率紀錄完整。`,
   }];
@@ -512,7 +549,7 @@ export function initialState(seed: CaseSeed = demoCaseSeeds[0]): DemoState {
 }
 
 // 每一步處理後，Agent 依規則自主完成的工作；未列出的步驟只留人員紀錄
-function agentFollowUps({ scenario, followUp }: CaseSeed): Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> {
+function agentFollowUps({ scenario, followUp }: Pick<CaseSeed, 'scenario' | 'followUp'>): Partial<Record<CareAction, { title: string; detail: string; offsetSeconds: number }>> {
   return {
     adjust: {
       title: '排程回訪提醒',
@@ -521,7 +558,11 @@ function agentFollowUps({ scenario, followUp }: CaseSeed): Partial<Record<CareAc
     },
     followup: {
       title: '回訪時間到達，整理前後紀錄',
-      detail: `${scenario.id} 缺測 ${scenario.missingMinutes} 分鐘；${followUp.id} 心率完整。已整理成交班摘要供居服員確認。`,
+      detail: scenario.stopReason === 'heart-rate'
+        ? `${scenario.id} 因心跳很快、很喘，於第 ${scenario.durationMinutes} 分鐘停止；${followUp.id} 完成 ${followUp.durationMinutes} 分鐘。`
+        : scenario.stopReason === 'fatigue'
+        ? `${scenario.id} 未完成（${scenario.durationMinutes}／${scenario.targetMinutes} 分鐘，長輩自述很累、很喘）；${followUp.id} 完成 ${followUp.durationMinutes} 分鐘。已整理成交班摘要供居服員確認。`
+        : `${scenario.id} 缺測 ${scenario.missingMinutes} 分鐘；${followUp.id} 心率完整。已整理成交班摘要供居服員確認。`,
       offsetSeconds: -60,
     },
   };
@@ -542,6 +583,13 @@ export type Demo = {
 
 export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSeeds[0]): DemoSnapshot {
   const { person, plan, baselines, alerts, intake } = seed;
+  // 場次編號可能留自舊版案例。種子的事件只附在內容相符的場次上。
+  const recorded = new Map(state.sessions.map((session) => [session.id, session]));
+  const comparable = (session: Session) => ({ ...session, stopReason: session.stopReason ?? null, selfReport: session.selfReport ?? null });
+  const matched = new Set(seed.sessions.filter((session) => {
+    const current = recorded.get(session.id);
+    return current && isDeepStrictEqual(comparable(current), comparable(session));
+  }).map(({ id }) => id));
   return {
     person,
     scenarioSessionId: state.focusSessionId ?? seed.scenario.id,
@@ -550,8 +598,8 @@ export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSe
     sessions: state.sessions,
     plan,
     baselines,
-    alerts: [...alerts, ...state.extraAlerts],
-    intake: [...intake, ...state.extraIntake],
+    alerts: [...alerts.filter(({ sessionId }) => matched.has(sessionId)), ...state.extraAlerts],
+    intake: [...intake.filter(({ sessionId }) => sessionId === null || matched.has(sessionId)), ...state.extraIntake],
     agentLog: [...state.agentLog].sort((left, right) => right.time.localeCompare(left.time)),
     task: state.task,
     help: state.help,
@@ -601,7 +649,15 @@ function report(state: DemoState, note: string, person: CaseSeed['person']) {
 
 function advance(state: DemoState, action: CareAction, seed: CaseSeed) {
   const step = { ...careSteps[action] };
-  if (action === 'followup') step.detail = `居服員核對下一場運動 ${seed.followUp.id} 的紀錄，該場心率資料完整。`;
+  const scenario = state.sessions.find(({ id }) => id === seed.scenario.id) ?? seed.scenario;
+  const followUp = state.sessions.find(({ id }) => id === seed.followUp.id) ?? seed.followUp;
+  if (action === 'followup') {
+    step.detail = scenario.stopReason === 'heart-rate'
+      ? `居服員確認心跳很快、很喘的情形，並核對下一場運動 ${followUp.id}：完成 ${followUp.durationMinutes} 分鐘。`
+      : scenario.stopReason === 'fatigue'
+      ? `居服員回訪確認呼吸與疲勞狀況，並核對下一場運動 ${followUp.id}：完成 ${followUp.durationMinutes} 分鐘。`
+      : `居服員核對下一場運動 ${followUp.id} 的紀錄。`;
+  }
   if (state.task?.status !== step.from) {
     throw new DemoError(409, step.requirement);
   }
@@ -617,8 +673,8 @@ function advance(state: DemoState, action: CareAction, seed: CaseSeed) {
   state.versions.unshift(version);
   record(state, step.time, caregiver, step.title, step.detail);
   log(state, step.time, 'care', 'human', step.title, step.detail);
-  const followUp = agentFollowUps(seed)[action];
-  if (followUp) log(state, shift(step.time, followUp.offsetSeconds), 'care', 'agent', followUp.title, followUp.detail);
+  const agentStep = agentFollowUps({ scenario, followUp })[action];
+  if (agentStep) log(state, shift(step.time, agentStep.offsetSeconds), 'care', 'agent', agentStep.title, agentStep.detail);
 }
 
 function requestHelp(state: DemoState, person: CaseSeed['person']) {
@@ -729,6 +785,13 @@ export async function storedCaseSeed(db: Db, caseId: string): Promise<CaseSeed> 
   const seed = seedForCase(caseId, row.template_id);
   const person = { ...seed.person, name: row.name ?? seed.person.name, age: row.age ?? seed.person.age };
   return { ...seed, person };
+}
+
+// 個案名單用的風險等級：以資料庫中目前的場次與事件計算，pendingHelp 由呼叫端依授權決定是否帶入
+export async function caseRisk(db: Db, caseId: string, options: { pendingHelp?: boolean; exerciseDetail: boolean }): Promise<RiskAssessment> {
+  const seed = await storedCaseSeed(db, caseId);
+  const current = snapshot((await loadDemo(db, caseId)).state, seed);
+  return assessRisk({ sessions: current.sessions, alerts: current.alerts, plan: current.plan, ...options });
 }
 
 export async function createDemo({ db, caseId = 'CP-001' }: DemoOptions): Promise<Demo> {

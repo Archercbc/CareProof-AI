@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Request, type Response } from '@playwright/test';
 import { demoPasswords } from '../web/demoAccounts';
 import {
-  appOrigin, assignedCases, caseList, expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openCase, openSignIn,
+  appOrigin, assignedCases, caseList, expectAssignedCases, expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openCase, openSignIn,
   people, roleList, signIn, signOut, submitCredentials, supabasePublic, trackBearer,
 } from './helpers';
 
@@ -191,7 +191,7 @@ test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到�
     await medical.getByPlaceholder('輸入邀請碼').fill(code);
     await medical.getByRole('button', { name: '接受邀請' }).click();
     await expect(medical.getByText('已接受照護邀請。')).toBeVisible();
-    await expect(caseList(medical).locator('strong')).toHaveText(['王奶奶', ...assignedCases.medical]);
+    await expectAssignedCases(medical, ['王奶奶', ...assignedCases.medical]);
     await openCase(medical, '王奶奶');
 
     await page.bringToFront();

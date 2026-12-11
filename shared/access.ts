@@ -1,4 +1,5 @@
 import type { DemoSnapshot, Role } from './demo.js';
+import type { RiskLevel } from './risk.js';
 
 export type Account = {
   id: string;
@@ -51,7 +52,12 @@ export type RelationshipView = {
   invitations: Invite[];
 };
 
-export type CaseSummary = Pick<DemoSnapshot['person'], 'id' | 'name' | 'age'> & { pendingHelp?: true };
+export type CaseSummary = Pick<DemoSnapshot['person'], 'id' | 'name' | 'age'> & {
+  pendingHelp?: true;
+  // 風險等級與原因，名單依「緊急 > 有狀況 > 安全」排序
+  risk: RiskLevel;
+  riskReasons: string[];
+};
 
 export type AuthSession = { account: Account | null };
 

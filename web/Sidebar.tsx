@@ -5,25 +5,29 @@ import { rolePages, showcasePages, teamPage, type PageEntry, type PageId } from 
 import { Wordmark } from './SignIn';
 import { roles, Seal } from './ui';
 
-function NavItem({ page, current, badge, onSelect }: { page: PageEntry; current: boolean; badge?: number; onSelect: (id: PageId) => void }) {
+function NavItem({ page, current, badge, alert, onSelect }: {
+  page: PageEntry; current: boolean; badge?: number; alert?: boolean; onSelect: (id: PageId) => void;
+}) {
   return (
     <li>
       <button type="button" className="side-nav__item" aria-current={current ? 'page' : undefined} onClick={() => onSelect(page.id)}>
         <Icon name={page.icon} size={19} />
         <span>{page.label}</span>
-        {badge ? <b className="side-nav__badge">{badge}</b> : null}
+        {alert ? <b className="side-nav__badge" aria-label="有新訊息">!</b> : badge ? <b className="side-nav__badge">{badge}</b> : null}
       </button>
     </li>
   );
 }
 
-export function Sidebar({ account, page, onSelect, onCases, caseLabel, badges, demoSwitch, onSwitch, onSignOut, busy }: {
+export function Sidebar({ account, page, onSelect, onCases, caseLabel, badges, alerts = {}, demoSwitch, onSwitch, onSignOut, busy }: {
   account: Account;
   page: PageId | 'cases';
   onSelect?: (id: PageId) => void;
   onCases?: () => void;
   caseLabel?: { name: string; detail: string };
   badges: Partial<Record<PageId, number>>;
+  // 有未讀的 Agent 訊息時，該項目顯示驚嘆號
+  alerts?: Partial<Record<PageId, boolean>>;
   demoSwitch: boolean;
   onSwitch: (role: Role) => void;
   onSignOut: () => void;
@@ -48,7 +52,7 @@ export function Sidebar({ account, page, onSelect, onCases, caseLabel, badges, d
             <Icon name="family" size={19} /><span>服務個案</span>
           </button></li>}
           {onSelect && rolePages[account.role].map((entry) => (
-            <NavItem key={entry.id} page={entry} current={page === entry.id} badge={badges[entry.id]} onSelect={onSelect} />
+            <NavItem key={entry.id} page={entry} current={page === entry.id} badge={badges[entry.id]} alert={alerts[entry.id]} onSelect={onSelect} />
           ))}
           {onSelect && <NavItem page={teamPage} current={page === 'team'} onSelect={onSelect} />}
         </ul>

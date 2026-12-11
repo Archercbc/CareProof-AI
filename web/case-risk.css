@@ -1,0 +1,11 @@
+/* 個案名單的風險等級：緊急紅、有狀況琥珀、安全綠 */
+.case-risk-summary { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; margin: 0 0 16px; padding: 0; }
+.case-risk-summary__item { display: inline-flex; gap: 8px; align-items: baseline; padding: 6px 14px; border-radius: 999px; font-weight: 700; background: var(--surface, #fff); border: 1px solid currentColor; }
+.case-risk-summary__item strong { font-size: 20px; }
+.case-risk-summary__item--urgent { color: var(--red); }
+.case-risk-summary__item--watch { color: #885312; }
+.case-risk-summary__item--safe { color: var(--teal-dark); }
+.case-risk { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.case-risk__reason { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.case-list__person--urgent { border-color: var(--red); background: #fbefe9; }
+.case-list__person--watch { border-color: #d9a441; background: #fdf6e8; }

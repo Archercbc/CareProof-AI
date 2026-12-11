@@ -8,7 +8,10 @@ import { CareTeam } from './CareTeam';
 import { ElderReminders } from './ElderReminders';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
-import { findPage, rolePages, type PageId } from './pages';
+import { CoachAgentPage } from './CoachAgentPage';
+import { FamilyAgentPage } from './FamilyAgentPage';
+import { findPage, homePage, rolePages, type PageId } from './pages';
+import { StaffAgentPage } from './StaffAgentPage';
 import { ElderBody, ElderHistory, ElderToday, FamilyOverview, FamilyWeekly } from './ReportViews';
 import { AgentLog, DataFlow } from './ShowcasePages';
 import { Sidebar } from './Sidebar';
@@ -171,11 +174,10 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
 }) {
   const { role } = account;
   const friendly = role === 'elder' || role === 'family';
-  const [page, setPage] = useState<PageId>(rolePages[role][0].id);
+  const [page, setPage] = useState<PageId>(homePage[role]);
   const [caseState, setCaseState] = useState<CaseState>('loading');
   const [snapshot, setSnapshot] = useState<AuthorizedSnapshot>();
   const [team, setTeam] = useState<RelationshipView>();
-  const [chatOpen, setChatOpen] = useState(false);
   const [pickedSessionId, setPickedSessionId] = useState<string>();
   const [openReport, setOpenReport] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -191,7 +193,6 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       if (location.hash !== '#reminders') return;
       history.replaceState(history.state, '', location.pathname + location.search);
       setPage('elder-reminders');
-      setChatOpen(false);
       window.scrollTo({ top: 0 });
       workspace.current?.focus({ preventScroll: true });
     }
@@ -213,7 +214,6 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
         return true;
       }
       setSnapshot(undefined);
-      setChatOpen(false);
       setCaseState('unlinked');
       return true;
     }
@@ -335,21 +335,45 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const heroPage = page === 'elder-today' || page === 'elder-reminders' || page === 'family-overview' || page === 'team';
   const actionable = (snapshot?.task && snapshot.task.status !== 'closed' ? 1 : 0) + (snapshot?.help?.status === 'notified' ? 1 : 0);
   const badges = role === 'care' ? { 'care-queue': actionable, 'care-safety': snapshot?.help?.status === 'notified' ? 1 : 0 } : {};
+  const agentId = rolePages[role][0].id;
+  const readKey = `careproof-agent-read:${role}:${caseId ?? account.id}`;
+  const [agentRead, setAgentRead] = useState(() => sessionStorage.getItem(readKey) === '1');
+  // 點開 Agent 頁就算讀過，側邊欄的驚嘆號消失
+  useEffect(() => {
+    if (role === 'family' || page !== agentId || agentRead) return;
+    sessionStorage.setItem(readKey, '1');
+    setAgentRead(true);
+  }, [role, page, agentId, agentRead, readKey]);
 
   function renderPage() {
     if (!snapshot) return null;
     switch (page) {
+      case 'elder-agent': return (
+        <Assistant
+          onAccessLost={handleAccessError}
+          context={{ person: snapshot.person.name, sessionId: session?.id, when: session ? `${session.date} ${session.time}` : undefined }}
+          onFollow={(intent) => {
+            if (intent === 'reminders') return move('elder-reminders');
+            if (intent === 'report') setOpenReport(true);
+            move(intent === 'status' ? 'agents' : 'elder-today');
+          }}
+        />
+      );
       case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} openReport={openReport} onOpened={closeReportPrompt} onOpenBasis={() => move('agents')} />;
       case 'elder-history': return <ElderHistory snapshot={snapshot} />;
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
       case 'family-overview': return <FamilyOverview snapshot={snapshot} session={session} notifications={team?.links.some((link) => link.status === 'active' && link.notifications) ?? false} onOpenTeam={() => move('team')} />;
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
+      case 'family-agent': return <FamilyAgentPage snapshot={snapshot} />;
+      case 'care-agent': return <StaffAgentPage role="care" snapshot={snapshot} />;
       case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-service': return <CareService snapshot={snapshot} busy={busy} onLog={logSessions} />;
       case 'coach-sessions': return <CoachSessions snapshot={snapshot} />;
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;
+      case 'coach-agent': return <CoachAgentPage snapshot={snapshot} onNavigate={move} />;
+      case 'medical-agent': return <StaffAgentPage role="medical" snapshot={snapshot} />;
       case 'medical-clinical': return medicalSession && <MedicalClinical snapshot={snapshot} sessionId={medicalSession.id} onSelect={setPickedSessionId} onOpenLedger={() => move('medical-ledger')} />;
       case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} />;
       case 'flow': return <DataFlow snapshot={snapshot} />;
@@ -368,6 +392,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
         onCases={onCases && (() => onCases())}
         caseLabel={snapshot ? { name: snapshot.person.name, detail: `${snapshot.person.age} 歲・${snapshot.person.id}` } : undefined}
         badges={badges}
+        alerts={role === 'family' || agentRead ? {} : { [agentId]: true }}
         demoSwitch={demoSwitch}
         onSwitch={onSwitch}
         onSignOut={() => void signOut()}
@@ -391,7 +416,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
               )}
             </header>
           )}
-          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} caseId={caseId} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(rolePages[role][0].id)} />}
+          {page === 'team' && team && <CareTeam account={account} view={team} subjectName={snapshot?.person.name} caseId={caseId} onUpdate={(next) => { setTeam(next); void loadWorkspace(); }} onBack={() => move(homePage[role])} />}
           {page === 'team' && !team && <section className="card empty-state"><p role="status">尚未載入照護關係。</p><button className="button button--outline" type="button" onClick={() => void loadWorkspace()}>重新載入</button></section>}
           {page !== 'team' && caseState === 'unlinked' && (
             <section className="card access-welcome">
@@ -412,21 +437,6 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
           {page !== 'team' && caseState === 'ready' && renderPage()}
         </div>
       </main>
-      {friendly && caseState === 'ready' && session && (
-        <Assistant
-          isElder={role === 'elder'}
-          open={chatOpen}
-          setOpen={setChatOpen}
-          onAccessLost={handleAccessError}
-          context={{ person: snapshot?.person.name ?? '', sessionId: session.id, when: `${session.date} ${session.time}` }}
-          onFollow={(intent) => {
-            setChatOpen(false);
-            if (intent === 'reminders' && role === 'elder') return move('elder-reminders');
-            if (intent === 'report' && role === 'elder') setOpenReport(true);
-            move(intent === 'status' && role === 'family' ? 'family-overview' : rolePages[role][0].id);
-          }}
-        />
-      )}
     </div>
   );
 }

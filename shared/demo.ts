@@ -55,6 +55,10 @@ export type Session = {
   after: Vitals | null;
   strength: StrengthSet[];
   stoppedEarly: boolean;
+  // 提早停止的原因：heart-rate 為心率超過上限，fatigue 為長輩自述疲累或喘
+  stopReason?: 'heart-rate' | 'fatigue' | null;
+  // 長輩當下說的話（設備語音或居服員記錄），原文保留不改寫
+  selfReport?: string | null;
 };
 
 // 居服員登錄的一場。心率留空代表整場缺測，不由系統補值

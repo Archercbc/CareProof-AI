@@ -100,6 +100,14 @@ export function gapPhrase(session: Pick<Session, 'durationMinutes' | 'missingMin
   return `第 ${session.gap.fromMinute}–${session.gap.toMinute} 分鐘沒收到心跳`;
 }
 
+// 提早結束的原因：自述疲累與心率超過上限分開說，沒有提早結束就回傳 null
+export function stopPhrase(session: Pick<Session, 'durationMinutes' | 'stoppedEarly' | 'stopReason' | 'selfReport'>) {
+  if (!session.stoppedEarly) return null;
+  if (session.stopReason === 'fatigue') return `第 ${session.durationMinutes} 分鐘自述很累、很喘而中止`;
+  if (session.selfReport) return `第 ${session.durationMinutes} 分鐘說「${session.selfReport}」，因為心跳太快而停止`;
+  return `第 ${session.durationMinutes} 分鐘心率超過上限，依安全提示停止`;
+}
+
 export function heartLimitPhrase(session: Pick<Session, 'peakBpm'>, ceiling: number | undefined) {
   if (session.peakBpm === null) return '這場沒有收到心跳資料。';
   if (ceiling === undefined) return '已收到心跳，這次沒有設定上限。';
@@ -112,7 +120,7 @@ const plainProgress: Record<CareStatus, string> = {
   accepted: '照護人員已接手。',
   adjusted: '已排定回訪，還沒有回訪結果。',
   followup: '已回訪，等待結案。',
-  closed: '已結案。原本沒收到的心跳仍然保留。',
+  closed: '已結案。原始紀錄仍然保留。',
 };
 
 // 沒有待辦就不說已接手。負責人欄位是空的時候，不顯示人名。

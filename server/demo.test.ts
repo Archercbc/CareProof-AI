@@ -10,7 +10,7 @@ import { createApp } from './app.js';
 import type { Authenticator } from './auth.js';
 import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
-import { createDemo } from './demo.js';
+import { createDemo, initialState, seedForCase, snapshot } from './demo.js';
 import { once, type Slot } from './host.js';
 import { openTestDb, seedPushUsers } from './db/testing.js';
 import { seedCase, seedDemoCases } from './setup/seed.js';
@@ -504,14 +504,14 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   await elder.request<ApiError>('/relationships/invite', { accountId: 'other-provider', days: 30 }, 404);
 
   const invitation = await invite(elder, medical.account.id);
-  assert.deepEqual(await caseIds(medical), ['CP-003', 'CP-004']);
+  assert.deepEqual(await caseIds(medical), ['CP-004', 'CP-003']);
   assert.equal(invitation.account.id, medical.account.id);
   assert.equal(invitation.days, 7);
   assert.equal(invitation.caseId, 'CP-001');
   await family.request<ApiError>('/relationships/accept', { code: invitation.code }, 403);
 
   const accepted = await medical.request<RelationshipView>('/relationships/accept', { code: invitation.code });
-  assert.deepEqual(await caseIds(medical), ['CP-001', 'CP-003', 'CP-004']);
+  assert.deepEqual(await caseIds(medical), ['CP-001', 'CP-004', 'CP-003']);
   assert.equal(accepted.directory.length, 0);
   const link = accepted.links.find((item) => item.account.id === medical.account.id);
   assert.equal(link?.status, 'active');
@@ -520,7 +520,7 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   await medical.request<ApiError>('/relationships/accept', { code: invitation.code }, 409);
 
   const revoke = await elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id });
-  assert.deepEqual(await caseIds(medical), ['CP-003', 'CP-004']);
+  assert.deepEqual(await caseIds(medical), ['CP-004', 'CP-003']);
   assert.equal(revoke.links.find((item) => item.id === link.id)?.status, 'revoked');
   const denied = await medical.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
   assert.match(denied.error, /分享已撤回/);
@@ -549,7 +549,7 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   assert.match(expired.error, /分享已過期/);
   assert.deepEqual(await renewed.request<ApiError>('/relationships?caseId=CP-001', undefined, 403), expired);
   await renewed.request<ApiError>('/demo', undefined, 403);
-  assert.deepEqual(await caseIds(renewed), ['CP-003', 'CP-004']);
+  assert.deepEqual(await caseIds(renewed), ['CP-004', 'CP-003']);
   time += 30 * day;
   assert.deepEqual(await caseIds(renewed), []);
 });
@@ -563,24 +563,75 @@ test('專業帳號只收到可開啟的長輩卡片，未授權者不得查閱�
     await client.request<ApiError>('/demo?caseId=CP-002', undefined, 403);
   }
 
+  // 名單依「緊急 > 有狀況 > 未見警示」排序。
   const expected = {
     care: ['CP-001', 'CP-002', 'CP-003'],
-    coach: ['CP-001', 'CP-002', 'CP-004'],
-    medical: ['CP-003', 'CP-004'],
+    coach: ['CP-001', 'CP-004', 'CP-002'],
+    medical: ['CP-004', 'CP-003'],
   };
+  const levels = { 'CP-001': 'urgent', 'CP-002': 'watch', 'CP-003': 'safe', 'CP-004': 'urgent' } as const;
   for (const role of ['care', 'coach', 'medical'] as const) {
     const client = await api.login(role);
     const { cases } = await client.request<{ cases: CaseSummary[] }>('/cases');
     assert.deepEqual(cases.map(({ id }) => id), expected[role]);
-    for (const card of cases) {
+    for (const { risk, riskReasons, ...card } of cases) {
       const { person } = await client.request<AuthorizedSnapshot>('/demo?caseId=' + card.id);
       assert.deepEqual(card, { id: person.id, name: person.name, age: person.age });
+      assert.equal(risk, levels[card.id as keyof typeof levels]);
+      assert(riskReasons.length > 0);
     }
     for (const id of ['CP-001', 'CP-002', 'CP-003', 'CP-004'].filter((id) => !expected[role].includes(id))) {
       await client.request<ApiError>('/demo?caseId=' + id, undefined, 403);
       await client.request<ApiError>('/relationships?caseId=' + id, undefined, 403);
     }
   }
+});
+
+test('個案清單僅向具詳細資料授權的角色顯示逐分鐘血氧衍生的警示', async (t) => {
+  const api = await rosterFixture(t);
+  const coach = await api.login('coach');
+  const care = await api.login('care');
+  const { sessions } = await coach.request<AuthorizedSnapshot>('/demo?caseId=CP-002');
+  const latest = sessions[0];
+  assert(latest?.samples[0]);
+  const samples = [{ ...latest.samples[0], spo2: 88 }, ...latest.samples.slice(1)];
+  await api.db.query('update exercise_sessions set body = $1 where case_id = $2 and id = $3',
+    [JSON.stringify({ ...latest, samples }), 'CP-002', latest.id]);
+  const reasons = async (viewer: Client) => (await caseCards(viewer)).find(({ id }) => id === 'CP-002')?.riskReasons.join(' ');
+  assert.match(await reasons(coach) ?? '', /血氧/);
+  assert.doesNotMatch(await reasons(care) ?? '', /血氧/);
+});
+
+test('既有案例保留原場次和版本，畫面不套用新案例的心率中止警示', () => {
+  const state = initialState();
+  const current = snapshot(state);
+  const primary = state.sessions.find(({ id }) => id === current.versionSessionId);
+  assert(primary);
+  const legacy = { ...primary, durationMinutes: 20, stoppedEarly: false, stopReason: null, selfReport: null,
+    gap: { fromMinute: 8, toMinute: 12 }, missingMinutes: 4 };
+  state.sessions = state.sessions.map((item) => item.id === legacy.id ? legacy : item);
+  const retained = snapshot(state);
+  assert.deepEqual(retained.sessions.find(({ id }) => id === legacy.id), legacy);
+  assert.deepEqual(retained.versions, current.versions);
+  assert.equal(retained.alerts.some(({ sessionId, level }) => sessionId === legacy.id && level === 'stop'), false);
+});
+
+test('既有個案的其他場次不套用新版種子的警示或缺測檢查', () => {
+  const monitor = seedForCase('CP-004');
+  const monitored = initialState(monitor);
+  monitored.sessions = monitored.sessions.map((item) => item.id === monitor.followUp.id
+    ? { ...item, durationMinutes: 18, stoppedEarly: false, stopReason: null, peakBpm: 105 }
+    : item);
+  assert(snapshot(initialState(monitor), monitor).alerts.some(({ sessionId }) => sessionId === monitor.followUp.id));
+  assert(!snapshot(monitored, monitor).alerts.some(({ sessionId }) => sessionId === monitor.followUp.id));
+
+  const gapped = seedForCase('CP-002');
+  const complete = initialState(gapped);
+  complete.sessions = complete.sessions.map((item) => item.id === gapped.scenario.id
+    ? { ...item, gap: null, missingMinutes: 0 }
+    : item);
+  assert(snapshot(initialState(gapped), gapped).intake.some(({ check }) => check === 'gap'));
+  assert(!snapshot(complete, gapped).intake.some(({ check }) => check === 'gap'));
 });
 
 test('求助名單只置頂待接手的卡片，同類依編號排序，接手後恢復原狀', async (t) => {
@@ -593,12 +644,15 @@ test('求助名單只置頂待接手的卡片，同類依編號排序，接手�
     const demo = await createDemo({ db: api.db, now: Date.now, caseId });
     await demo.apply({ role: 'elder', action: 'help' });
   }
-  assert.deepEqual(await caseCards(care), [
-    { ...second, pendingHelp: true }, { ...third, pendingHelp: true }, first,
-  ]);
+  // 求助會把個案提升為緊急，原因第一條為求助
+  const helped = (card: CaseSummary): CaseSummary => ({ ...card, pendingHelp: true, risk: 'urgent' });
+  const brief = (cards: CaseSummary[]) => cards.map((card) => ({ ...card, riskReasons: [] }));
+  const now = await caseCards(care);
+  assert.deepEqual(brief(now), brief([helped(second), helped(third), first]));
+  assert.match(now[0].riskReasons[0], /求助/);
   const accept = { role: 'care', action: 'accept-help' };
   await care.request('/actions?caseId=CP-002', accept);
-  assert.deepEqual(await caseCards(care), [{ ...third, pendingHelp: true }, first, second]);
+  assert.deepEqual(brief(await caseCards(care)), brief([helped(third), first, second]));
   await care.request('/actions?caseId=CP-003', accept);
   assert.deepEqual(await caseCards(care), original);
 });
@@ -678,14 +732,16 @@ test('保留運動時間與心率缺口，教練可查逐分鐘資料', async (t
   assert.deepEqual(snapshot.versions, []);
   const target = snapshot.sessions.find((session) => session.id === snapshot.scenarioSessionId);
   assert(target);
-  assert.equal(target.durationMinutes, 20);
-  assert.equal(target.missingMinutes, 4);
-  assert.deepEqual(target.gap, { fromMinute: 8, toMinute: 12 });
-  assert.deepEqual(target.samples.filter(({ bpm }) => bpm === null).map(({ minute }) => minute), [8, 9, 10, 11]);
-  assert.equal(typeof target.samples.find(({ minute }) => minute === 12)?.bpm, 'number');
-  assert(snapshot.sessions.some((session) => session.id === snapshot.followUpSessionId));
-  // 手環缺測時，訓練台的踏頻與功率仍保留
-  assert(target.samples.filter(({ bpm }) => bpm === null).every(({ rpm, watts }) => rpm !== null && watts !== null));
+  // 主範例：心跳很快、很喘，第 11 分鐘停止，不是缺測
+  assert.equal(target.durationMinutes, 11);
+  assert.equal(target.targetMinutes, 20);
+  assert.equal(target.stoppedEarly, true);
+  assert.equal(target.stopReason, 'heart-rate');
+  assert.equal(target.selfReport, '心跳好快、很喘，沒辦法繼續運動。');
+  assert.equal(target.missingMinutes, 0);
+  assert.equal(target.gap, null);
+  assert(snapshot.plan && (target.peakBpm ?? 0) > snapshot.plan.bpmCeiling);
+  assert(snapshot.sessions.every((session) => session.missingMinutes === 0));
   assert.deepEqual(new Set(snapshot.sessions.map(({ equipment }) => equipment)), new Set(['cycle', 'arm', 'strength']));
   assert(snapshot.sessions.some(({ strength }) => strength.length > 0));
   assert.equal(snapshot.baselines.length, 2);
@@ -693,7 +749,8 @@ test('保留運動時間與心率缺口，教練可查逐分鐘資料', async (t
   const stopped = snapshot.sessions.find(({ id }) => id === stop?.sessionId);
   assert(stop && stopped?.stoppedEarly && snapshot.plan);
   assert((stopped.peakBpm ?? 0) > snapshot.plan.bpmCeiling);
-  assert.deepEqual(new Set(snapshot.intake.map(({ check }) => check)), new Set(['complete', 'gap', 'time-mismatch', 'duplicate', 'unknown-source']));
+  assert.equal(snapshot.intake.some(({ check }) => check === 'gap'), false);
+  assert.deepEqual(new Set(snapshot.intake.map(({ check }) => check)), new Set(['complete', 'time-mismatch', 'duplicate', 'unknown-source']));
 });
 
 test('家屬只收到運動與接續摘要，接收求助通知取決於本人選擇', async (t) => {
@@ -708,7 +765,7 @@ test('家屬只收到運動與接續摘要，接收求助通知取決於本人�
   assert(snapshot.sessions.every((session) => session.avgBpm === null && session.before === null && session.avgMets > 0));
   assert.deepEqual(snapshot.baselines, []);
   assert(snapshot.agentLog.every(({ agent }) => agent === 'family'));
-  assert.equal(snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId)?.missingMinutes, 4);
+  assert.equal(snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId)?.stopReason, 'heart-rate');
   assert.equal((await elder.snapshot()).sessions.length, 13);
   assert.equal(snapshot.task?.status, 'pending');
   assert.equal(snapshot.task?.report, '');
@@ -823,9 +880,11 @@ test('問答讀取授權中的紀錄且不自動送出求助或回報', async (t
   const elder = await api.login('elder');
   const family = await api.login('family');
   const coach = await api.login('coach');
-  const explanation = await family.request<ChatResult>('/chat', { message: '為什麼心率有缺口？' });
+  const explanation = await family.request<ChatResult>('/chat', { message: '今天運動完成了嗎？' });
   assert.equal(explanation.intent, 'record');
-  assert.match(explanation.reply, /4 分鐘/);
+  assert.match(explanation.reply, /第 11 分鐘停下來/);
+  assert.match(explanation.reply, /心跳好快、很喘/);
+  assert.match(explanation.reply, /不是資料不見/);
   assert.equal((await elder.request<ChatResult>('/chat', { message: '我要求助' })).intent, 'help');
   assert.equal((await elder.request<ChatResult>('/chat', { message: '手環好像鬆了' })).intent, 'report');
   assert.equal((await family.request<ChatResult>('/chat', { message: '我可以看到什麼授權資料？' })).intent, 'scope');
@@ -1055,7 +1114,7 @@ test('資料庫內的場次被改，查驗要偵測到', async (t) => {
   await connect(elder, medical);
   assert.equal((await medical.verify('v1', 'original')).sourceValid, true);
   await api.db.query(
-    `update exercise_sessions set body = replace(body, '"durationMinutes":20', '"durationMinutes":21') where id = 'TSX-012'`,
+    `update exercise_sessions set body = replace(body, '"durationMinutes":11', '"durationMinutes":12') where id = 'TSX-012'`,
   );
   assert.equal((await medical.verify('v1', 'original')).sourceValid, false);
 });

@@ -60,11 +60,11 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
 }
 
 const statusReplies: Record<CareStatus, string> = {
-  pending: '配戴回報已登記，正在等候居服員接手。',
-  accepted: '居服員已接手配戴確認。',
-  adjusted: '居服員已記錄協助重新配戴，下一場活動後會再回訪。',
+  pending: '本人回報已登記，正在等候居服員接手。',
+  accepted: '居服員已接手處理回報。',
+  adjusted: '居服員已記錄處理情形，下一場活動後會再回訪。',
   followup: '居服員已完成回訪，正在等候確認結案。',
-  closed: '居服員已確認配戴處理與回訪結案。',
+  closed: '居服員已完成回訪並結案。',
 };
 
 function smallTalk(message: string, name: string): ChatResult {
@@ -116,7 +116,7 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     if (!snapshot.task) {
       const current = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
       if (current?.gap) return { intent: 'status', reply: '有一段心跳沒收到，目前尚未有回報。原因仍待確認。' };
-      return { intent: 'status', reply: '目前沒有待確認的配戴回報。' };
+      return { intent: 'status', reply: '目前沒有待處理的照護待辦。' };
     }
     const owner = snapshot.task.owner ? `${snapshot.task.owner}。` : '';
     return { intent: 'status', reply: statusReplies[snapshot.task.status] + (snapshot.task.status === 'accepted' && owner ? owner : '') };
@@ -132,12 +132,30 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
   if (owner && /加油|鼓勵|打氣/.test(message)) {
     return { intent: 'chat', reply: `${snapshot.person.name}，我幫你加油！照著自己的步調來，每一小步都算數。` };
   }
-  if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白/.test(message)) {
+  if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白|停下/.test(message)) {
     if (owner) return smallTalk(message, snapshot.person.name);
-    return { intent: 'scope', reply: '我可以查運動紀錄、心跳紀錄的空白時段，以及照護人員的接手進度。你想查哪一項？' };
+    return { intent: 'scope', reply: '我可以查運動紀錄、提早停止的情形，以及照護人員的接手進度。你想查哪一項？' };
   }
   const session = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
   if (!session) return { intent: 'record', reply: '目前沒有可查閱的運動場次。' };
+  // 心跳很快而停止：轉述原話，並說明不是缺資料
+  if (session.stopReason === 'heart-rate') {
+    return {
+      intent: 'record',
+      reply: '這場運動目標 ' + session.targetMinutes + ' 分鐘，第 ' + session.durationMinutes + ' 分鐘停下來。'
+        + (session.selfReport ? '長輩當時說：「' + session.selfReport + '」' : '心跳變得很快、覺得很喘。')
+        + '心率有超過醫療團隊設定的上限，不是資料不見。',
+    };
+  }
+  // 長輩自述疲累而中止：轉述原話，不推測原因
+  if (session.stopReason === 'fatigue') {
+    return {
+      intent: 'record',
+      reply: '這場運動目標 ' + session.targetMinutes + ' 分鐘，第 ' + session.durationMinutes + ' 分鐘停下來。'
+        + (session.selfReport ? '長輩當時說：「' + session.selfReport + '」' : '')
+        + '居服員下次回訪會特別確認。',
+    };
+  }
   if (!session.gap) {
     return { intent: 'record', reply: '這場運動已完成 ' + session.durationMinutes + ' 分鐘，心率資料完整。' };
   }

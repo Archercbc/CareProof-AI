@@ -7,6 +7,7 @@ export type PageId =
   | 'care-queue' | 'care-safety' | 'care-service'
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
   | 'medical-clinical' | 'medical-ledger'
+  | 'elder-agent' | 'family-agent' | 'care-agent' | 'coach-agent' | 'medical-agent'
   | 'flow' | 'agents' | 'team';
 
 export type PageEntry = { id: PageId; label: string; icon: IconName; title: string; lead: string };
@@ -14,26 +15,31 @@ export type PageEntry = { id: PageId; label: string; icon: IconName; title: stri
 // 每個角色在側邊欄看到的工作頁面
 export const rolePages: Record<Role, PageEntry[]> = {
   elder: [
-    { id: 'elder-today', label: '今天的運動', icon: 'home', title: '今天的運動', lead: '這場運動了幾分鐘、有沒有沒收到心跳、要不要補充當時情形。' },
+    { id: 'elder-agent', label: '照護小幫手', icon: 'agent', title: '照護小幫手', lead: '查這場運動、查看提醒，或聊聊今天的心情。' },
+    { id: 'elder-today', label: '今天的運動', icon: 'home', title: '今天的運動', lead: '查看這場運動的時間、身體感受和照護進度。' },
     { id: 'elder-reminders', label: '我的提醒', icon: 'help', title: '我的提醒', lead: '依照每天的作息，設定喝水、運動和吃藥時間。' },
     { id: 'elder-history', label: '運動日曆', icon: 'calendar', title: '運動日曆', lead: '這個月每一天動了什麼。' },
     { id: 'elder-body', label: '身體變化', icon: 'body', title: '身體變化', lead: '看看最近的量測，和第一次相比有什麼變化。' },
   ],
   family: [
+    { id: 'family-agent', label: '家屬 Agent', icon: 'agent', title: '家屬 Agent', lead: '查看最近需要關心的事情、照護進度，或詢問運動紀錄。' },
     { id: 'family-overview', label: '家人近況', icon: 'family', title: '家人近況', lead: '最近是否持續運動、有沒有需要注意的事。' },
     { id: 'family-weekly', label: '本週報告', icon: 'file', title: '本週報告', lead: '一週的運動與照護整理，像一封家書。' },
   ],
   care: [
+    { id: 'care-agent', label: '居服 Agent', icon: 'agent', title: '居服 Agent', lead: '把這次停止整理成下次回訪要確認的事。' },
     { id: 'care-queue', label: '照護工作台', icon: 'care', title: '照護工作台', lead: '今天要處理的事、誰接手、何時回訪。' },
     { id: 'care-safety', label: '安全事件', icon: 'stop', title: '安全事件', lead: '停止運動提示與求助，從通知到接手的完整紀錄。' },
     { id: 'care-service', label: '服務紀錄', icon: 'file', title: '服務紀錄與匯出', lead: '整理成可查核的服務紀錄，供核銷或自費評估使用。' },
   ],
   coach: [
+    { id: 'coach-agent', label: '教練 Agent', icon: 'agent', title: '教練 Agent', lead: '分析運動趨勢、提出運動建議，並持續追蹤長輩的數據。' },
     { id: 'coach-sessions', label: '場次分析', icon: 'pulse', title: '場次分析', lead: '每一場的心率、踏頻、功率與阻力。' },
     { id: 'coach-trends', label: '趨勢與負荷', icon: 'coach', title: '趨勢與負荷', lead: '運動頻率、強度與同條件下的進步。' },
     { id: 'coach-baseline', label: '前後測', icon: 'body', title: '前測與追蹤', lead: '體組成、握力、心肺與下肢肌力的變化。' },
   ],
   medical: [
+    { id: 'medical-agent', label: '醫療 Agent', icon: 'agent', title: '醫療 Agent', lead: '把這次心跳過快整理成回診時要看的重點。' },
     { id: 'medical-clinical', label: '臨床摘要', icon: 'medical', title: '臨床摘要', lead: '運動安排遵從情形、生理紀錄與安全事件。' },
     { id: 'medical-ledger', label: '來源與版本', icon: 'chain', title: '來源與版本查驗', lead: '每一筆紀錄的來源、處理歷程與雙層驗證。' },
   ],
@@ -46,6 +52,15 @@ export const showcasePages: PageEntry[] = [
 ];
 
 export const teamPage: PageEntry = { id: 'team', label: '照護團隊', icon: 'shield', title: '照護團隊', lead: '分享對象、範圍與期限。' };
+
+// 進系統先看原本的工作頁。Agent 在側邊欄第一項，但不要一進來就把未讀清掉。
+export const homePage: Record<Role, PageId> = {
+  elder: 'elder-today',
+  family: 'family-overview',
+  care: 'care-queue',
+  coach: 'coach-sessions',
+  medical: 'medical-clinical',
+};
 
 export function findPage(id: PageId) {
   return [...Object.values(rolePages).flat(), ...showcasePages, teamPage].find((page) => page.id === id)!;
