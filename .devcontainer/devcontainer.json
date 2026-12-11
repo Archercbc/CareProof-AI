@@ -1,0 +1,45 @@
+// GitHub Codespaces 與本機 devcontainer CLI 共用的容器定義
+{
+  // 容器顯示名稱
+  "name": "CareProof-AI",
+
+  // 專案需要 Node 22（package.json 與 CI 一致）
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:22-bookworm",
+
+  // 本機 Supabase 需要在容器內跑 Docker
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+
+  // Supabase 與 Playwright 需要的最低資源
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb"
+  },
+
+  // 只轉發網站相關的兩個埠
+  "forwardPorts": [5173, 4173],
+
+  // 兩個網站埠自動轉發時只通知，不自動開啟
+  "portsAttributes": {
+    "5173": {
+      "label": "開發網站（Vite）",
+      "onAutoForward": "notify"
+    },
+    "4173": {
+      "label": "後端與建置後的網站",
+      "onAutoForward": "notify"
+    }
+  },
+
+  // Supabase 的 54321 到 54329 不要自動轉發出去
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+
+  // 容器建立時裝好套件與 Chromium（含系統相依套件）
+  "postCreateCommand": "npm ci && npx playwright install --with-deps chromium",
+
+  // 每次容器啟動都恢復 Supabase、.env.local 與資料庫，不清掉既有資料
+  "postStartCommand": "bash .devcontainer/post-start.sh"
+}
