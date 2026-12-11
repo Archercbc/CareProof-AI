@@ -67,6 +67,61 @@ export type ChatResult = {
   intent: 'record' | 'status' | 'scope' | 'help' | 'report' | 'chat' | 'reminders';
 };
 
+export type ClinicalAgentAction = 'summary' | 'alerts' | 'vitals' | 'strength' | 'baselines' | 'versions' | 'prescription';
+
+export type ClinicalAgentRequest = {
+  action?: ClinicalAgentAction;
+  message?: string;
+};
+
+export type ClinicalAgentResult = {
+  action: ClinicalAgentAction | 'custom';
+  title: string;
+  summary: string;
+  bullets: string[];
+  trace: string[];
+  disclaimer: string;
+  blocked?: boolean;
+  follow?: {
+    label: string;
+    target: 'report' | 'ledger' | 'session';
+    sessionId?: string;
+  };
+};
+
+export type ClinicalWorkflowStep = {
+  id: string;
+  tool: string;
+  label: string;
+  status: 'ok' | 'warn';
+  detail: string;
+};
+
+export type ClinicalHighlight = {
+  id: string;
+  tone: 'warn' | 'info' | 'ok';
+  title: string;
+  detail: string;
+  sessionId?: string;
+};
+
+export type ClinicalHandoff = {
+  pendingReview: boolean;
+  versionId: string | null;
+  versionSessionId: string;
+  summary: string;
+  draftNote: string;
+};
+
+export type ClinicalBrief = {
+  trigger: string;
+  generatedAt: string;
+  steps: ClinicalWorkflowStep[];
+  highlights: ClinicalHighlight[];
+  handoff: ClinicalHandoff;
+  disclaimer: string;
+};
+
 export type Review = {
   id: string;
   versionId: string;

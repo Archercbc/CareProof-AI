@@ -6,8 +6,8 @@ export type PageId =
   | 'family-overview' | 'family-weekly' | 'family-reminders'
   | 'care-queue' | 'care-safety' | 'care-service'
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
-  | 'medical-clinical' | 'medical-ledger'
-  | 'elder-agent' | 'family-agent' | 'care-agent' | 'coach-agent' | 'medical-agent'
+  | 'medical-clinical' | 'medical-report' | 'medical-ledger'
+  | 'elder-agent' | 'family-agent' | 'care-agent' | 'coach-agent'
   | 'flow' | 'agents' | 'team';
 
 export type PageEntry = { id: PageId; label: string; icon: IconName; title: string; lead: string };
@@ -40,8 +40,8 @@ export const rolePages: Record<Role, PageEntry[]> = {
     { id: 'coach-baseline', label: '前後測', icon: 'body', title: '前測與追蹤', lead: '體組成、握力、心肺與下肢肌力的變化。' },
   ],
   medical: [
-    { id: 'medical-agent', label: '醫療 Agent', icon: 'agent', title: '醫療 Agent', lead: '把這次心跳過快整理成回診時要看的重點。' },
-    { id: 'medical-clinical', label: '臨床摘要', icon: 'medical', title: '臨床摘要', lead: '運動安排遵從情形、生理紀錄與安全事件。' },
+    { id: 'medical-clinical', label: '臨床摘要', icon: 'medical', title: '臨床摘要', lead: '透過醫療 Agent 查看運動安排、生理反應及安全事件。' },
+    { id: 'medical-report', label: '回診報表', icon: 'file', title: '回診專業報表', lead: '依授權範圍自動彙整的臨床回診報告，附資料品質、雙層存證與具名覆核。' },
     { id: 'medical-ledger', label: '來源與版本', icon: 'chain', title: '來源與版本查驗', lead: '每一筆紀錄的來源、處理歷程與雙層驗證。' },
   ],
 };

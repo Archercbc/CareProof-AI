@@ -10,6 +10,7 @@ import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
 import { CoachAgentPage } from './CoachAgentPage';
 import { FamilyAgentPage } from './FamilyAgentPage';
+import { MedicalReport } from './MedicalReport';
 import { findPage, homePage, rolePages, type PageId } from './pages';
 import { StaffAgentPage } from './StaffAgentPage';
 import { ElderBody, ElderHistory, ElderToday, FamilyOverview, FamilyWeekly } from './ReportViews';
@@ -180,6 +181,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   // null 表示明確拒絕，undefined 表示尚未取得或暫時無法確認。
   const [team, setTeam] = useState<RelationshipView | null>();
   const [pickedSessionId, setPickedSessionId] = useState<string>();
+  const [reviewDraft, setReviewDraft] = useState('');
   const [openReport, setOpenReport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -384,7 +386,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'family-reminders': return <FamilyReminders personName={snapshot.person.name}
         allowed={keepFamilyEditor && mayManage !== false ? undefined : mayManage}
         onRetry={() => void loadWorkspace()} />;
-      case 'care-agent': return <StaffAgentPage role="care" snapshot={snapshot} />;
+      case 'care-agent': return <StaffAgentPage snapshot={snapshot} />;
       case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-service': return <CareService snapshot={snapshot} busy={busy} onLog={logSessions} />;
@@ -392,9 +394,23 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;
       case 'coach-agent': return <CoachAgentPage snapshot={snapshot} onNavigate={move} />;
-      case 'medical-agent': return <StaffAgentPage role="medical" snapshot={snapshot} />;
-      case 'medical-clinical': return medicalSession && <MedicalClinical snapshot={snapshot} sessionId={medicalSession.id} onSelect={setPickedSessionId} onOpenLedger={() => move('medical-ledger')} />;
-      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} />;
+      case 'medical-clinical': return medicalSession && <MedicalClinical
+        snapshot={snapshot}
+        caseId={caseId}
+        sessionId={medicalSession.id}
+        onSelect={setPickedSessionId}
+        onOpenLedger={() => move('medical-ledger')}
+        onOpenReport={() => move('medical-report')}
+        onHandoffReview={(targetSessionId, draft) => {
+          setPickedSessionId(targetSessionId);
+          setReviewDraft(draft);
+          move('medical-ledger');
+        }}
+        onRefreshWorkspace={() => void loadWorkspace()}
+        onAccessLost={handleAccessError}
+      />;
+      case 'medical-report': return <MedicalReport snapshot={snapshot} link={team?.links.find((item) => item.status === 'active')} onOpenClinical={() => move('medical-clinical')} onOpenLedger={() => move('medical-ledger')} />;
+      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} initialDraft={reviewDraft} onConsumeDraft={() => setReviewDraft('')} />;
       case 'flow': return <DataFlow snapshot={snapshot} />;
       case 'agents': return <AgentLog snapshot={snapshot} />;
       default: return null;

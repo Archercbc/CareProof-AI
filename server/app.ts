@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Account, AuthSession, ShareDays } from '../shared/access.js';
+import type { Account, AuthSession, ClinicalAgentAction, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
 import { reminderCopy } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
@@ -10,7 +10,7 @@ import { createDemo, DemoError, type Guard } from './demo.js';
 import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
 import { readPushUsers } from './push-auth.js';
 import { hasPhone, readReminders, saveReminders, saveRemindersIn, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
-import { chatReply, project } from './workspace.js';
+import { buildClinicalBrief, chatReply, clinicalAgentReply, project } from './workspace.js';
 
 const actionRoles = {
   report: 'elder',
@@ -494,6 +494,63 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
       result.reply = (times ? '每天的提醒有 ' + times + '。' : '目前尚未設定提醒。') + result.reply;
     }
     return result;
+  });
+  route('GET', '/clinical-brief', async ({ request }) => {
+    const { account, owner, link, demo, caseId } = await requireCase(request);
+    if (account.role !== 'medical') {
+      throw new DemoError(403, '此專業資料預審僅開放醫療人員使用。');
+    }
+    const snapshot = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
+    return buildClinicalBrief(snapshot, link, new Date(now()).toISOString());
+  });
+  route('POST', '/clinical-brief/run', async ({ request }) => {
+    const { account, owner, link, demo, caseId, access } = await requireCase(request);
+    if (account.role !== 'medical') {
+      throw new DemoError(403, '此專業資料預審僅開放醫療人員使用。');
+    }
+    const at = new Date(now()).toISOString();
+    const current = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
+    const brief = buildClinicalBrief(current, link, at);
+    await demo.logAgent({
+      time: at,
+      agent: 'medical',
+      kind: 'agent',
+      title: '專業資料 Agent 主動完成回診預審',
+      detail: `${brief.trigger}；完成 4 項受控工具檢核（標註 ${brief.highlights.length} 項回診焦點），${brief.handoff.pendingReview ? `移交 ${brief.handoff.versionId?.toUpperCase()} 具名覆核給醫師。` : '版本已確認覆核狀態。'}`,
+    }, async (tx) => {
+      if (!await access.hasScopeIn(tx, account.id, 'exercise-summary')) {
+        throw new DemoError(403, '這份個案授權已失效。');
+      }
+    });
+    return brief;
+  });
+  route('POST', '/clinical-agent', async ({ request, body }) => {
+    const { account, owner, link, demo, caseId, access } = await requireCase(request);
+    if (account.role !== 'medical') {
+      throw new DemoError(403, '此專業資料助理僅開放醫療人員使用。');
+    }
+    const input = readObject(body);
+    const validActions: ClinicalAgentAction[] = ['summary', 'alerts', 'vitals', 'strength', 'baselines', 'versions', 'prescription'];
+    const action = typeof input.action === 'string' && validActions.includes(input.action as ClinicalAgentAction)
+      ? input.action as ClinicalAgentAction
+      : undefined;
+    const message = typeof input.message === 'string' ? input.message.trim() : '';
+    if (!action && !message) throw new DemoError(400, '請選擇快捷指令或輸入臨床查詢內容。');
+    if (message.length > 240) throw new DemoError(400, '查詢內容請在 240 字以內。');
+    const snapshot = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
+    const reply = clinicalAgentReply({ action, message }, snapshot, link);
+    await demo.logAgent({
+      time: new Date(now()).toISOString(),
+      agent: 'medical',
+      kind: reply.blocked ? 'rule' : 'agent',
+      title: reply.blocked ? '安全護欄：攔截處方／診斷請求' : `專業資料 Agent：${reply.title}`,
+      detail: reply.summary,
+    }, async (tx) => {
+      if (!await access.hasScopeIn(tx, account.id, 'exercise-summary')) {
+        throw new DemoError(403, '這份個案授權已失效。');
+      }
+    });
+    return reply;
   });
 
   const notFound = () => json(failure('找不到這個 API。'), 404);

@@ -21,19 +21,26 @@ function toProfile(row: Row): Profile {
   };
 }
 
-/** 每一筆 insert ... on conflict (id) do nothing；不更新既有列。回傳這次新寫入的筆數。 */
+/** 略過已存在的帳號，保留 Auth 或帳號名稱屬於另一個帳號時的唯一鍵錯誤。回傳新寫入筆數。 */
 export async function seedProfiles(db: Db, profiles: readonly Profile[]): Promise<number> {
+  const insert = `insert into profiles (id, auth_user_id, username, name, role, organization, scopes)
+    values ($1::text, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text[])`;
   let written = 0;
   for (const profile of profiles) {
-    const inserted = await db.query(
-      `insert into profiles (id, auth_user_id, username, name, role, organization, scopes)
-       values ($1::text, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text[])
-       on conflict (id) do nothing
-       returning id`,
-      [profile.id, profile.authUserId, profile.username, profile.name, profile.role, profile.organization,
-        profile.scopes],
-    );
-    written += inserted.length;
+    const values = [profile.id, profile.authUserId, profile.username, profile.name, profile.role,
+      profile.organization, profile.scopes];
+    // 併行寫入同一帳號時，PostgreSQL 可能先遇到 Auth 或帳號名稱的唯一鍵。
+    const [inserted] = await db.query(`${insert} on conflict do nothing returning id`, values);
+    if (inserted) {
+      written++;
+      continue;
+    }
+    // 另起查詢來讀取併行寫入已提交的帳號。不存在時保留原本的唯一鍵檢查。
+    const [existing] = await db.query('select id from profiles where id = $1', [profile.id]);
+    if (!existing) {
+      const result = await db.query(`${insert} on conflict (id) do nothing returning id`, values);
+      written += result.length;
+    }
   }
   return written;
 }
