@@ -1,0 +1,31 @@
+.chat-panel.chat-panel--elder {
+  width: min(422px, 100vw - 28px);
+  max-height: min(650px, 100dvh - 96px);
+}
+.chat-panel--elder .chat-panel__header h2 { font-size: 20px; }
+.chat-panel--elder .chat-panel__header p { font-size: 14px; }
+.chat-panel--elder .chat-panel__messages { min-height: 0; max-height: 340px; gap: 12px; }
+.chat-panel--elder .chat-bubble { font-size: 18px; padding: 10px 14px; }
+.chat-panel--elder .chat-bubble--mine { margin-left: auto; }
+.chat-panel--elder .chat-panel__prompts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  flex-shrink: 0;
+  max-height: 30dvh;
+}
+.chat-panel--elder .chat-panel__prompts button,
+.chat-panel--elder .text-button,
+.chat-panel--elder .icon-button { min-height: 44px; min-width: 44px; font-size: 16px; }
+.chat-panel--elder .text-button { padding: 8px 12px; margin-top: 5px; background: var(--teal-light); border-radius: 10px; }
+.chat-panel--elder .chat-panel__form input { font-size: 18px; }
+
+@media (max-height: 460px) {
+  .chat-panel.chat-panel--elder { max-height: calc(100dvh - 32px); }
+  .chat-panel--elder + .chat-launcher,
+  .chat-panel--elder .chat-panel__header p { display: none; }
+  .chat-panel--elder .chat-panel__header { padding-block: 5px; }
+  .chat-panel--elder .chat-panel__prompts { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+  .chat-panel--elder .chat-panel__prompts button { flex-shrink: 0; }
+}

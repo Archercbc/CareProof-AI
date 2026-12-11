@@ -1,10 +1,12 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import type { ApiError } from '../shared/demo.js';
 import { createApp } from './app.js';
 import { createSupabaseAuthenticator } from './auth.js';
 import { openDb, type Db } from './db/db.js';
 import { migrate } from './db/migrate.js';
 import { loadLocalEnv } from './env.js';
+import { createPhonePush } from './push.js';
+import { deliverDue } from './reminders.js';
 
 type App = Awaited<ReturnType<typeof createApp>>;
 
@@ -26,9 +28,47 @@ export function once<T>(slot: Slot<T>, start: () => Promise<T>): Promise<T> {
 // authenticator 與 app 放在模組層級，模組重新載入時自然重建，才會用到新的後端程式。
 declare global {
   var careproofDb: Slot<Db> | undefined;
+  var careproofPushTimer: NodeJS.Timeout | undefined;
 }
 
 const appSlot: Slot<App> = {};
+
+function phonePush() {
+  if (existsSync('.env.push.local')) process.loadEnvFile('.env.push.local');
+  try {
+    return createPhonePush(process.env);
+  } catch {
+    console.error('手機推播設定錯誤，請檢查 VAPID 金鑰與聯絡網址。');
+    return undefined;
+  }
+}
+
+function getDb() {
+  globalThis.careproofDb ??= {};
+  return once(globalThis.careproofDb, startDb);
+}
+
+export function startReminderScheduler() {
+  if (globalThis.careproofPushTimer) return;
+  loadLocalEnv();
+  const push = phonePush();
+  if (!push) return;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await deliverDue(await getDb(), Date.now(), push.send);
+    } catch {
+      console.error('本輪提醒排程未完成，請確認資料庫連線及遷移狀態。');
+    } finally {
+      running = false;
+    }
+  };
+  globalThis.careproofPushTimer = setInterval(() => void tick(), 30_000);
+  globalThis.careproofPushTimer.unref();
+  void tick();
+}
 
 async function startDb(): Promise<Db> {
   // 兩個變數都沒設時，退回本機 PGlite 資料目錄，讓本機開發不必設定就能跑
@@ -58,6 +98,7 @@ function closeOnShutdown(db: Db) {
   const close = () => {
     if (closing) return;
     closing = true;
+    clearInterval(globalThis.careproofPushTimer);
     db.close().catch((error: unknown) => console.error(error));
   };
   process.once('SIGINT', close);
@@ -78,11 +119,10 @@ async function startApp(): Promise<App> {
   }
   const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
 
-  globalThis.careproofDb ??= {};
-  const db = await once(globalThis.careproofDb, startDb);
+  const db = await getDb();
   console.log(`登入：Supabase Auth（${supabaseUrl}）`);
   const authenticator = createSupabaseAuthenticator({ url: supabaseUrl, publishableKey });
-  return createApp({ db, authenticator });
+  return createApp({ db, authenticator, push: phonePush() });
 }
 
 export function getApp(): Promise<App> {

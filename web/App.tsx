@@ -4,6 +4,7 @@ import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from
 import { Assistant } from './Assistant';
 import { RequestError, onSessionRejected, post, problemText, request } from './client';
 import { CareTeam } from './CareTeam';
+import { ElderReminders } from './ElderReminders';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
 import { findPage, rolePages, type PageId } from './pages';
@@ -165,6 +166,21 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   const mutationInProgress = useRef(false);
   const workspace = useRef<HTMLElement>(null);
 
+  useEffect(() => {
+    if (role !== 'elder') return;
+    function openNotification() {
+      if (location.hash !== '#reminders') return;
+      history.replaceState(history.state, '', location.pathname + location.search);
+      setPage('elder-reminders');
+      setChatOpen(false);
+      window.scrollTo({ top: 0 });
+      workspace.current?.focus({ preventScroll: true });
+    }
+    openNotification();
+    window.addEventListener('hashchange', openNotification);
+    return () => window.removeEventListener('hashchange', openNotification);
+  }, [role]);
+
   const handleAccessError = useCallback((problem: unknown) => {
     if (!(problem instanceof RequestError)) return false;
     if (problem.status === 401) {
@@ -279,7 +295,7 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
   const medicalSession = snapshot?.sessions.find((item) => item.id === medicalId) ?? session;
   const entry = findPage(page);
   // 這些頁面自帶主視覺或標題，不另外顯示頁首
-  const heroPage = page === 'elder-today' || page === 'family-overview' || page === 'team';
+  const heroPage = page === 'elder-today' || page === 'elder-reminders' || page === 'family-overview' || page === 'team';
   const actionable = (snapshot?.task && snapshot.task.status !== 'closed' ? 1 : 0) + (snapshot?.help?.status === 'notified' ? 1 : 0);
   const badges = role === 'care' ? { 'care-queue': actionable, 'care-safety': snapshot?.help?.status === 'notified' ? 1 : 0 } : {};
 
@@ -321,6 +337,9 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
       />
       <main id="workspace" className="suite-main" ref={workspace} tabIndex={-1}>
         {error && <div className="callout callout--error" role="alert"><Icon name="alert" size={19} /><p>{error}</p></div>}
+        {role === 'elder' && caseState === 'ready' && (
+          <ElderReminders page={page} onOpen={() => move('elder-reminders')} />
+        )}
         <div key={page} className="page-enter">
           {!heroPage && (
             <header className="page-head">
@@ -357,12 +376,14 @@ function AccountWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthor
       </main>
       {friendly && caseState === 'ready' && session && (
         <Assistant
+          isElder={role === 'elder'}
           open={chatOpen}
           setOpen={setChatOpen}
           onAccessLost={handleAccessError}
           context={{ person: snapshot?.person.name ?? '', sessionId: session.id, when: `${session.date} ${session.time}` }}
           onFollow={(intent) => {
             setChatOpen(false);
+            if (intent === 'reminders' && role === 'elder') return move('elder-reminders');
             if (intent === 'report' && role === 'elder') setOpenReport(true);
             move(intent === 'status' && role === 'family' ? 'family-overview' : rolePages[role][0].id);
           }}

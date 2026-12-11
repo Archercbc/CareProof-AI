@@ -65,6 +65,8 @@ flowchart LR
 | `GET /api/health` | 回報服務是否運作。 |
 | `GET /api/auth/session` | 回這個 token 對應的帳號。 |
 | `GET /api/auth/demo-switch` | 回報展示模式的切換角色是否開啟。 |
+| `GET /api/reminders`、`POST /api/reminders` | 長輩本人讀取或儲存每天的提醒時間。小幫手僅向本人列出時程，不判斷是否已經服藥。 |
+| `POST /api/reminders/subscribe`、`/status`、`/unsubscribe`、`/test` | 以本人帳號綁定、查詢、取消或測試這台裝置的 Web Push 訂閱。常駐 Next.js 程序依台灣時間排程，Service Worker 接收通知。 |
 | `GET /api/relationships` | 讀取該帳號可查的個案關係與資料分享狀態。 |
 | `POST /api/relationships/invite`、`POST /api/relationships/accept`、`POST /api/relationships/revoke`、`POST /api/relationships/notifications` | 建立邀請、驗證指定接收人、撤回分享、設定家屬的站內通知。 |
 | `POST /api/sessions` | 居服員登錄運動場次，需有效的照護工作授權。 |

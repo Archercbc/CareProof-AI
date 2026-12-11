@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { Account, AuthSession, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
+import { reminderCopy } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
 import type { Authenticator } from './auth.js';
 import type { Db } from './db/db.js';
 import { addReview, listReviews } from './db/review-store.js';
 import { createDemo, DemoError, snapshot as snapshotOf, type Guard } from './demo.js';
+import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
+import { hasPhone, readReminders, saveReminders, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
 import { chatReply, project } from './workspace.js';
 
 const actionRoles = {
@@ -214,9 +217,10 @@ function rejectForeignOrigin(request: Request) {
 
 type Handler = (context: { request: Request; body: unknown }) => unknown;
 
-export async function createApp({ db, authenticator, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
+export async function createApp({ db, authenticator, push, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
   db: Db;
   authenticator: Authenticator;
+  push?: PhonePush;
   now?: () => number;
   demoSwitch?: boolean;
 }) {
@@ -271,6 +275,45 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
     return { account: await findAccount(request) } satisfies AuthSession;
   });
   route('GET', '/auth/demo-switch', () => ({ enabled: demoSwitch }));
+  async function reminderOwner(request: Request) {
+    const account = await requireAccount(request);
+    if (account.role !== 'elder' || !access.isOwner(account)) throw new DemoError(403, '只有長輩本人可以管理提醒。');
+    return account.id;
+  }
+
+  const pushUnavailable = () => new DemoError(503, '尚未設定手機推播，仍可使用站內提醒。');
+  route('GET', '/reminders', async ({ request }) => ({
+    reminders: await readReminders(db, await reminderOwner(request)),
+    publicKey: push?.publicKey ?? null,
+  }));
+  route('POST', '/reminders', async ({ request, body }) => {
+    const accountId = await reminderOwner(request);
+    const input = readObject(body);
+    const reminders = parseReminders(input.reminders);
+    await saveReminders(db, accountId, reminders, parseReminders(input.previous));
+    return { reminders };
+  });
+  route('POST', '/reminders/subscribe', async ({ request, body }) => {
+    const accountId = await reminderOwner(request);
+    if (!push) throw pushUnavailable();
+    await subscribePhone(db, accountId, phoneSubscription(readObject(body).subscription));
+    return { subscribed: true };
+  });
+  route('POST', '/reminders/status', async ({ request, body }) => {
+    const accountId = await reminderOwner(request);
+    return { subscribed: await hasPhone(db, accountId, phoneEndpoint(readObject(body).endpoint)) };
+  });
+  route('POST', '/reminders/unsubscribe', async ({ request, body }) => {
+    const accountId = await reminderOwner(request);
+    await unsubscribePhone(db, accountId, phoneEndpoint(readObject(body).endpoint));
+    return { subscribed: false };
+  });
+  route('POST', '/reminders/test', async ({ request, body }) => {
+    const accountId = await reminderOwner(request);
+    if (!push) throw pushUnavailable();
+    await testPhone(db, accountId, phoneEndpoint(readObject(body).endpoint), push.send);
+    return { sent: true };
+  });
   route('GET', '/relationships', async ({ request }) => {
     return await access.relationships(await requireAccount(request));
   });
@@ -366,7 +409,13 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }
     const message = readText(readObject(body).message, 240, '請輸入 1 至 240 字的訊息。');
-    return chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
+    const result = chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
+    if (owner && account.role === 'elder' && result.intent === 'reminders') {
+      const reminders = await readReminders(db, account.id);
+      const times = reminders.map(({ time, kind }) => time + ' ' + reminderCopy[kind].label).join('、');
+      result.reply = (times ? '每天的提醒有 ' + times + '。' : '目前尚未設定提醒。') + result.reply;
+    }
+    return result;
   });
 
   const notFound = () => json(failure('找不到這個 API。'), 404);

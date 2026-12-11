@@ -2,25 +2,32 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatResult } from '../shared/access.js';
 import { Icon } from './icon';
 import { post, problemText } from './client';
+import './elder-chat.css';
 
 type Entry = { message: string; kind: 'helper' | 'mine'; intent?: ChatResult['intent'] };
 const starter: Entry = { kind: 'helper', message: '你好，我可以幫你查這場運動的完成情形、心率紀錄和照護進度。' };
-const prompts = ['這次運動完成了嗎？', '為什麼心率有缺口？', '照護人員接手了嗎？'];
+const familyPrompts = ['這次運動完成了嗎？', '為什麼心率有缺口？', '照護人員接手了嗎？'];
+const elderPrompts = ['陪我聊聊', '我的提醒', '這次運動完成了嗎？', '照護進度'];
+const chatPrompts = ['今天很開心', '有點孤單', '幫我加油', '說個笑話'];
 const followLabel: Partial<Record<ChatResult['intent'], string>> = {
   record: '打開這場紀錄',
   status: '查看照護進度',
   report: '打開回報',
   help: '回到求助',
+  reminders: '查看我的提醒',
 };
 
-export function Assistant({ open, setOpen, onAccessLost, context, onFollow }: {
+export function Assistant({ open, setOpen, onAccessLost, context, onFollow, isElder }: {
   open: boolean;
+  isElder: boolean;
   setOpen: (value: boolean) => void;
   onAccessLost: (error: unknown) => boolean;
   context: { person: string; sessionId: string; when: string };
   onFollow: (intent: ChatResult['intent']) => void;
 }) {
-  const [messages, setMessages] = useState<Entry[]>([starter]);
+  const [messages, setMessages] = useState<Entry[]>([isElder
+    ? { kind: 'helper', message: `${context.person}，今天過得怎麼樣？` }
+    : starter]);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,8 +35,11 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow }: {
   const history = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const scrollY = useRef(0);
+  const prompts = isElder ? (messages.at(-1)?.intent === 'chat' ? chatPrompts : elderPrompts) : familyPrompts;
 
-  useEffect(() => { if (open) input.current?.focus(); }, [open]);
+  useEffect(() => {
+    if (open && (!isElder || window.matchMedia('(pointer: fine)').matches)) input.current?.focus();
+  }, [open, isElder]);
   useEffect(() => { if (open && history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages, open]);
 
   function close() {
@@ -70,10 +80,13 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow }: {
   return (
     <div className="assistant-float">
       {open && (
-        <section role="dialog" aria-labelledby="chat-title" className="chat-panel" onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
+        <section role="dialog" aria-labelledby="chat-title" className={isElder ? 'chat-panel chat-panel--elder' : 'chat-panel'} onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
           <header className="chat-panel__header">
             <span className="chat-avatar"><Icon name="chat" size={22} /></span>
-            <div><h2 id="chat-title">照護小幫手</h2><p>正在查看 {context.person}・{context.when}・{context.sessionId}</p></div>
+            <div>
+              <h2 id="chat-title">照護小幫手</h2>
+              <p>{isElder ? '陪你聊天、查提醒和運動紀錄' : `正在查看 ${context.person}・${context.when}・${context.sessionId}`}</p>
+            </div>
             <button className="icon-button" type="button" aria-label="關閉照護小幫手" onClick={close}><Icon name="close" size={20} /></button>
           </header>
           <div className="chat-panel__messages" ref={history} role="log" aria-live="polite" aria-relevant="additions">
@@ -85,12 +98,12 @@ export function Assistant({ open, setOpen, onAccessLost, context, onFollow }: {
                 )}
               </div>
             ))}
-            {busy && <p className="chat-bubble chat-bubble--helper">正在查閱紀錄…</p>}
+            {busy && <p className="chat-bubble chat-bubble--helper">正在回覆…</p>}
           </div>
           <div className="chat-panel__prompts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={busy} onClick={() => void ask(prompt)}>{prompt}</button>)}</div>
           {error && <p className="form-error" role="alert">{error}</p>}
           <form onSubmit={send} className="chat-panel__form">
-            <input ref={input} aria-label="想查詢的內容" value={query} onChange={(event) => setQuery(event.target.value)} maxLength={120} placeholder="輸入想查詢的問題" />
+            <input ref={input} aria-label={isElder ? '想說的話' : '想查詢的內容'} value={query} onChange={(event) => setQuery(event.target.value)} maxLength={120} placeholder={isElder ? '想聊什麼呢？' : '輸入想查詢的問題'} />
             <button type="submit" className="button button--primary" disabled={busy || !query.trim()} aria-label="送出問題"><Icon name="arrow" size={21} /></button>
           </form>
         </section>

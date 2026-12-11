@@ -55,7 +55,7 @@ export type AuthSession = { account: Account | null };
 
 export type ChatResult = {
   reply: string;
-  intent: 'record' | 'status' | 'scope' | 'help' | 'report';
+  intent: 'record' | 'status' | 'scope' | 'help' | 'report' | 'chat' | 'reminders';
 };
 
 export type Review = {
