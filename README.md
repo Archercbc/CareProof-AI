@@ -134,7 +134,7 @@ npm run build
 
 | 檢查 | 做什麼 | 本機對應指令 |
 | --- | --- | --- |
-| `check` | `jocow` workflow：檢查 commit 作者與訊息（第一行上限 72 字、不得有 AI 署名）與閘門。 | 無，由 pre-push hook 執行 |
+| `check` | 檢查 commit 作者與訊息：作者不得是 AI 工具、第一行上限 72 字、不得有 AI 署名。 | 無 |
 | `typecheck` | 檢查 web、server、backend、e2e 的型別。 | `npm run typecheck` |
 | `lint` | 用 ESLint 做靜態檢查。 | `npm run lint` |
 | `test` | 用記憶體裡的 PGlite 跑後端測試。 | `npm test` |
@@ -142,4 +142,4 @@ npm run build
 | `database-test` | 在 runner 上啟動本機 Supabase，灌入種子並驗證五個身份都能登入，再對真的 PostgreSQL 與 Supabase Auth 跑測試。 | `npm run setup` 之後，設好 `TEST_*` 環境變數再跑 `npm test` |
 | `e2e-test` | 在 runner 上啟動本機 Supabase，安裝 Chromium，用真的瀏覽器跑端對端測試，失敗時保留 Playwright 的紀錄。 | `npm run test:e2e` |
 
-`check` 屬於 `jocow` workflow，其餘六個屬於 `ci` workflow。兩個 workflow 都不需要 repo secret。
+`check` 屬於 `commit-check` workflow，其餘六個屬於 `ci` workflow。兩個 workflow 都不需要 repo secret。
