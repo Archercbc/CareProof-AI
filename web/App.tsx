@@ -8,6 +8,7 @@ import { CareTeam } from './CareTeam';
 import { ElderReminders, FamilyReminders } from './ElderReminders';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
+import { MedicalReport } from './MedicalReport';
 import { findPage, rolePages, type PageId } from './pages';
 import { ElderBody, ElderHistory, ElderToday, FamilyOverview, FamilyWeekly } from './ReportViews';
 import { AgentLog, DataFlow } from './ShowcasePages';
@@ -178,6 +179,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const [team, setTeam] = useState<RelationshipView | null>();
   const [chatOpen, setChatOpen] = useState(false);
   const [pickedSessionId, setPickedSessionId] = useState<string>();
+  const [reviewDraft, setReviewDraft] = useState('');
   const [openReport, setOpenReport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -368,8 +370,9 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'coach-sessions': return <CoachSessions snapshot={snapshot} />;
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;
-      case 'medical-clinical': return medicalSession && <MedicalClinical snapshot={snapshot} sessionId={medicalSession.id} onSelect={setPickedSessionId} onOpenLedger={() => move('medical-ledger')} />;
-      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} />;
+      case 'medical-clinical': return medicalSession && <MedicalClinical snapshot={snapshot} caseId={caseId} sessionId={medicalSession.id} onSelect={setPickedSessionId} onOpenLedger={() => move('medical-ledger')} onOpenReport={() => move('medical-report')} onHandoffReview={(targetSessionId, draft) => { setPickedSessionId(targetSessionId); setReviewDraft(draft); move('medical-ledger'); }} onRefreshWorkspace={() => void loadWorkspace()} onAccessLost={handleAccessError} />;
+      case 'medical-report': return <MedicalReport snapshot={snapshot} link={team?.links.find((item) => item.status === 'active')} onOpenClinical={() => move('medical-clinical')} onOpenLedger={() => move('medical-ledger')} />;
+      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} initialDraft={reviewDraft} onConsumeDraft={() => setReviewDraft('')} />;
       case 'flow': return <DataFlow snapshot={snapshot} />;
       case 'agents': return <AgentLog snapshot={snapshot} />;
       default: return null;

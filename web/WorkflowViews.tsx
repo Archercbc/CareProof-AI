@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
-import type { AuthorizedSnapshot } from '../shared/access.js';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { AuthorizedSnapshot, ClinicalAgentAction, ClinicalAgentResult, ClinicalBrief } from '../shared/access.js';
 import type { CareStatus, DemoSnapshot, Equipment, SafetyAlert, Session, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
-import { MetricLanes, TrendChart } from './charts';
+import { ClinicalBpChart, ClinicalHrChart, CompareBar, MetricLanes, ZoneBar } from './charts';
+import { casePath, post, problemText, request } from './client';
 import { Icon } from './icon';
 import { compactDate, equipmentInfo, latestFirst, planSummary, recordedPercent, weekday, weekSummary, zoneMinutes } from './sessionAnalytics';
 import { Badge, CardTitle, CountUp, displayTime, gapPhrase, Metric, offset, progressSentence, shortStatus, statusLabels, statusSteps, Term, Timeline, type RunAction } from './ui';
@@ -534,89 +535,578 @@ function SessionSource({ session }: { session: Session }) {
   );
 }
 
-export function MedicalClinical({ snapshot, sessionId, onSelect, onOpenLedger }: {
-  snapshot: DemoSnapshot;
+const clinicalShortcuts: { action: ClinicalAgentAction; label: string; tone?: 'guard' }[] = [
+  { action: 'summary', label: '整理回診重點摘要' },
+  { action: 'alerts', label: '超上限與缺測場次' },
+  { action: 'vitals', label: '血壓與血氧反應' },
+  { action: 'strength', label: '重訓向心／離心' },
+  { action: 'baselines', label: '前後測變化' },
+  { action: 'versions', label: '版本與存證核對' },
+  { action: 'prescription', label: '（邊界示範）調整處方', tone: 'guard' },
+];
+
+function ClinicalAgentWorkflow({ caseId, snapshotKey, onAccessLost, onSelectSession, onOpenLedger, onOpenReport, onHandoffReview, onRefreshWorkspace }: {
+  caseId?: string;
+  snapshotKey: string;
+  onAccessLost: (error: unknown) => boolean;
+  onSelectSession: (id: string) => void;
+  onOpenLedger: () => void;
+  onOpenReport: () => void;
+  onHandoffReview: (sessionId: string, draft: string) => void;
+  onRefreshWorkspace: () => void;
+}) {
+  const [brief, setBrief] = useState<ClinicalBrief | null>(null);
+  const [replaying, setReplaying] = useState(false);
+  const [visibleSteps, setVisibleSteps] = useState(4);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<ClinicalAgentResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void request<ClinicalBrief>(casePath('/api/clinical-brief', caseId))
+      .then((data) => {
+        if (!active) return;
+        setBrief(data);
+        setVisibleSteps(data.steps.length);
+      })
+      .catch((problem) => {
+        if (active && !onAccessLost(problem)) setError(problemText(problem));
+      });
+    return () => { active = false; };
+  }, [caseId, snapshotKey, onAccessLost]);
+
+  async function replayPreReview() {
+    if (replaying) return;
+    setReplaying(true);
+    setError('');
+    setVisibleSteps(0);
+    try {
+      const next = await post<ClinicalBrief>(casePath('/api/clinical-brief/run', caseId), {});
+      setBrief(next);
+      for (let step = 1; step <= next.steps.length; step++) {
+        await new Promise((resolve) => setTimeout(resolve, 210));
+        setVisibleSteps(step);
+      }
+      onRefreshWorkspace();
+    } catch (problem) {
+      if (!onAccessLost(problem)) setError(problemText(problem));
+      setVisibleSteps(4);
+    } finally {
+      setReplaying(false);
+    }
+  }
+
+  async function runQuery(payload: { action?: ClinicalAgentAction; message?: string }) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await post<ClinicalAgentResult>(casePath('/api/clinical-agent', caseId), payload);
+      setResult(reply);
+      onRefreshWorkspace();
+    } catch (problem) {
+      if (!onAccessLost(problem)) setError(problemText(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cleaned = query.trim();
+    if (!cleaned) return;
+    void runQuery({ message: cleaned });
+    setQuery('');
+  }
+
+  function follow() {
+    if (!result?.follow) return;
+    if (result.follow.target === 'report') onOpenReport();
+    else if (result.follow.target === 'ledger') onOpenLedger();
+    else if (result.follow.target === 'session' && result.follow.sessionId) onSelectSession(result.follow.sessionId);
+  }
+
+  return (
+    <section className="card clinical-agent" aria-label="專業資料 Agent 主動預審工作流">
+      <div className="section-header">
+        <CardTitle
+          title="專業資料 Agent｜回診預審已自動備妥"
+          detail={brief ? brief.trigger : '正在依授權範圍執行 4 項受控工具檢核…'}
+          icon="agent"
+        />
+        <div className="clinical-agent__head-actions">
+          <button type="button" className="clinical-toggle" disabled={replaying} onClick={() => void replayPreReview()}>
+            <Icon name="reset" size={14} />{replaying ? '工具檢核執行中…' : '重新執行預審'}
+          </button>
+          <button type="button" className="button button--outline" onClick={onOpenReport}>
+            <Icon name="file" size={16} />開啟回診報表
+          </button>
+        </div>
+      </div>
+
+      {brief && (
+        <>
+          <ol className="agent-pipeline" aria-label="Agent 受控工具執行鏈">
+            {brief.steps.map((step, index) => {
+              const done = index < visibleSteps;
+              const running = replaying && index === visibleSteps;
+              return (
+                <li
+                  key={step.id}
+                  className={`agent-step ${done ? `agent-step--${step.status}` : running ? 'agent-step--running' : 'agent-step--pending'}`}
+                >
+                  <div className="agent-step__head">
+                    <strong>{step.label}</strong>
+                    <Badge tone={!done ? 'neutral' : step.status === 'warn' ? 'amber' : 'teal'}>
+                      {running ? '執行中' : !done ? '待執行' : step.status === 'warn' ? '需關注' : '通過'}
+                    </Badge>
+                  </div>
+                  <code>{step.tool}()</code>
+                  <p>{done ? step.detail : '等候前一步驟完成…'}</p>
+                </li>
+              );
+            })}
+          </ol>
+
+          <div className="agent-handoff-grid">
+            <div className="agent-box">
+              <div className="agent-box__head">
+                <strong>Agent 規則內主動完成：回診必看焦點</strong>
+                <Badge tone="neutral">不補值・僅依實測</Badge>
+              </div>
+              <ul className="agent-highlights">
+                {brief.highlights.map((item) => (
+                  <li key={item.id} className={`agent-highlight agent-highlight--${item.tone}`}>
+                    <div>
+                      <strong>{item.title}</strong>
+                      <p>{item.detail}</p>
+                    </div>
+                    {item.sessionId && (
+                      <button type="button" className="text-button" onClick={() => onSelectSession(item.sessionId!)}>
+                        定位場次
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="agent-box agent-box--handoff">
+              <div className="agent-box__head">
+                <strong>規則外交給醫師：具名覆核交棒</strong>
+                <Badge tone={brief.handoff.pendingReview ? 'amber' : 'teal'}>
+                  {brief.handoff.pendingReview ? '待醫師具名覆核' : '已有具名覆核'}
+                </Badge>
+              </div>
+              <p className="agent-handoff__summary">{brief.handoff.summary}</p>
+              <blockquote className="agent-draft-box">
+                <small>Agent 預擬客觀覆核草稿（不含診斷／處方，須由真人確認修改）：</small>
+                <p>{brief.handoff.draftNote}</p>
+              </blockquote>
+              <div className="agent-handoff__actions">
+                {brief.handoff.versionId ? (
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    onClick={() => onHandoffReview(brief.handoff.versionSessionId, brief.handoff.draftNote)}
+                  >
+                    帶入草稿並前往具名覆核<Icon name="arrow" size={16} />
+                  </button>
+                ) : (
+                  <button type="button" className="button button--outline" onClick={onOpenLedger}>
+                    查看來源與版本<Icon name="arrow" size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="clinical-agent__ask">
+        <div className="clinical-agent__ask-head">
+          <strong>即時臨床追問與快捷指令</strong>
+          <small>臨場查細項免翻表・免 API Key・同步寫入 Agent 活動紀錄</small>
+        </div>
+        <div className="clinical-agent__ask-body">
+          <div className="clinical-agent__chips">
+            {clinicalShortcuts.map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                disabled={busy}
+                className={item.tone === 'guard'
+                  ? 'clinical-chip clinical-chip--guard'
+                  : result?.action === item.action ? 'clinical-chip clinical-chip--active' : 'clinical-chip'}
+                onClick={() => void runQuery({ action: item.action })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <form className="clinical-agent__form" onSubmit={submit}>
+            <input
+              aria-label="輸入臨床查詢內容"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              maxLength={240}
+              placeholder="或輸入想查的細項（例：運動前後血壓與血氧、重訓向心離心負荷、幫我調整處方）"
+            />
+            <button type="submit" className="button button--primary" disabled={busy || !query.trim()}>
+              {busy ? '彙整中…' : '送出'}
+            </button>
+          </form>
+          {result && (
+            <div className={result.blocked ? 'clinical-agent__result clinical-agent__result--blocked' : 'clinical-agent__result'} role="region" aria-live="polite">
+              <div className="clinical-agent__result-head">
+                <strong>{result.title}</strong>
+                <button type="button" className="text-button" onClick={() => setResult(null)}>收合</button>
+              </div>
+              <p className="clinical-agent__trace">{result.trace.join(' → ')}</p>
+              <p className="clinical-agent__summary">{result.summary}</p>
+              <ul className="clinical-agent__list">
+                {result.bullets.map((line, index) => <li key={index}>{line}</li>)}
+              </ul>
+              <div className="clinical-agent__foot">
+                <small>{result.disclaimer}</small>
+                {result.follow && (
+                  <button type="button" className="button button--outline" onClick={follow}>
+                    {result.follow.label}<Icon name="arrow" size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+type DateRangePreset = 'all' | '7d' | '14d' | 'custom';
+
+function shiftIsoDate(iso: string, days: number) {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+export function MedicalClinical({ snapshot, caseId, sessionId, onSelect, onOpenLedger, onOpenReport, onHandoffReview, onRefreshWorkspace, onAccessLost }: {
+  snapshot: AuthorizedSnapshot;
+  caseId?: string;
   sessionId: string;
   onSelect: (id: string) => void;
   onOpenLedger: () => void;
+  onOpenReport: () => void;
+  onHandoffReview: (sessionId: string, draft: string) => void;
+  onRefreshWorkspace: () => void;
+  onAccessLost: (error: unknown) => boolean;
 }) {
+  const [showAllLanes, setShowAllLanes] = useState(false);
+  const allOrdered = latestFirst(snapshot.sessions).reverse();
+  const minDate = allOrdered[0]?.date ?? '';
+  const maxDate = allOrdered.at(-1)?.date ?? '';
+  const [rangePreset, setRangePreset] = useState<DateRangePreset>('all');
+  const [fromDate, setFromDate] = useState(minDate);
+  const [toDate, setToDate] = useState(maxDate);
+  const [beforeIdx, setBeforeIdx] = useState(0);
+  const [afterIdx, setAfterIdx] = useState(Math.max(0, snapshot.baselines.length - 1));
+
+  const effectiveFrom = rangePreset === 'all'
+    ? minDate
+    : rangePreset === '7d'
+      ? shiftIsoDate(maxDate, -6)
+      : rangePreset === '14d'
+        ? shiftIsoDate(maxDate, -13)
+        : fromDate || minDate;
+  const effectiveTo = rangePreset === 'custom' ? (toDate || maxDate) : maxDate;
+
+  const filtered = allOrdered.filter((item) => (!effectiveFrom || item.date >= effectiveFrom) && (!effectiveTo || item.date <= effectiveTo));
+  const ordered = filtered.length ? filtered : allOrdered;
   const plan = snapshot.plan;
-  const ordered = latestFirst(snapshot.sessions).reverse();
-  const selected = snapshot.sessions.find((item) => item.id === sessionId) ?? ordered.at(-1);
+  const selected = ordered.find((item) => item.id === sessionId) ?? ordered.at(-1);
   if (!selected) return <section className="card empty-state" role="status">目前沒有運動紀錄。</section>;
+  const selectedIndex = ordered.findIndex((item) => item.id === selected.id);
   const period = planSummary(ordered, plan);
-  const zones = period.sessions.reduce((sum, item) => {
+  const statSessions = rangePreset === 'all' && plan && period.sessions.length ? period.sessions : ordered;
+  const zones = statSessions.reduce((sum, item) => {
     const zone = zoneMinutes(item, plan);
     return { easy: sum.easy + zone.easy, target: sum.target + zone.target, hard: sum.hard + zone.hard };
   }, { easy: 0, target: 0, hard: 0 });
   const totalZone = Math.max(1, zones.easy + zones.target + zones.hard);
-  const gapSessions = period.sessions.filter((item) => item.missingMinutes > 0);
-  const [before, after] = snapshot.baselines;
+  const totalWork = Math.round(statSessions.reduce((sum, item) => sum + item.workKj, 0) * 10) / 10;
+  const avgMetsAll = statSessions.length
+    ? (statSessions.reduce((sum, item) => sum + item.avgMets, 0) / statSessions.length).toFixed(1)
+    : '—';
+  const overReadings = plan
+    ? statSessions.reduce((sum, item) => sum + item.samples.filter(({ bpm }) => bpm !== null && bpm > plan.bpmCeiling).length, 0)
+    : 0;
+  const overSessionCount = plan
+    ? statSessions.filter((item) => item.samples.some(({ bpm }) => bpm !== null && bpm > plan.bpmCeiling)).length
+    : 0;
+  const gapSessions = statSessions.filter((item) => item.missingMinutes > 0);
+  const safeBeforeIdx = Math.min(beforeIdx, Math.max(0, snapshot.baselines.length - 1));
+  const safeAfterIdx = Math.min(afterIdx, Math.max(0, snapshot.baselines.length - 1));
+  const before = snapshot.baselines[safeBeforeIdx];
+  const after = snapshot.baselines.length >= 2 ? snapshot.baselines[safeAfterIdx] : undefined;
+  const lanes = showAllLanes
+    ? (['bpm', 'spo2', 'watts', 'mets', 'rpm', 'resistance'] as const)
+    : (['bpm', 'spo2', 'watts', 'mets'] as const);
+
+  function pickPreset(next: DateRangePreset) {
+    setRangePreset(next);
+    if (next === 'all') {
+      setFromDate(minDate);
+      setToDate(maxDate);
+    } else if (next === '7d') {
+      setFromDate(shiftIsoDate(maxDate, -6));
+      setToDate(maxDate);
+    } else if (next === '14d') {
+      setFromDate(shiftIsoDate(maxDate, -13));
+      setToDate(maxDate);
+    }
+  }
 
   return (
     <div className="dashboard-stack">
-      <p className="case-banner">{snapshot.person.name}・{snapshot.person.id}・{displayTime(selected.date)} {selected.time}・{selected.id}・{selected.source || '來源未提供'}</p>
+      <p className="case-banner">{snapshot.person.name}・{snapshot.person.id}・{snapshot.person.age} 歲・{snapshot.person.heightCm} cm・{snapshot.person.condition}・檢視場次 {displayTime(selected.date)} {selected.time}（{selected.id}）</p>
+
+      <ClinicalAgentWorkflow
+        caseId={caseId}
+        snapshotKey={`${snapshot.person.id}-${snapshot.sessions.length}-${snapshot.versions.length}-${snapshot.reviews?.length ?? 0}`}
+        onAccessLost={onAccessLost}
+        onSelectSession={onSelect}
+        onOpenLedger={onOpenLedger}
+        onOpenReport={onOpenReport}
+        onHandoffReview={onHandoffReview}
+        onRefreshWorkspace={onRefreshWorkspace}
+      />
+
+      <section className="card clinical-toolbar" aria-label="檢視期間與場次篩選">
+        <div className="clinical-toolbar__group">
+          <span className="clinical-toolbar__label">分析期間</span>
+          <div className="clinical-toolbar__presets" role="group" aria-label="快速期間篩選">
+            <button type="button" className={rangePreset === 'all' ? 'clinical-chip clinical-chip--active' : 'clinical-chip'} onClick={() => pickPreset('all')}>
+              全部（{allOrdered.length} 場）
+            </button>
+            <button type="button" className={rangePreset === '7d' ? 'clinical-chip clinical-chip--active' : 'clinical-chip'} onClick={() => pickPreset('7d')}>
+              近 7 天
+            </button>
+            <button type="button" className={rangePreset === '14d' ? 'clinical-chip clinical-chip--active' : 'clinical-chip'} onClick={() => pickPreset('14d')}>
+              近 14 天
+            </button>
+          </div>
+          <div className="clinical-toolbar__dates">
+            <input
+              type="date"
+              aria-label="起始日期"
+              min={minDate}
+              max={maxDate}
+              value={effectiveFrom}
+              onChange={(event) => { setRangePreset('custom'); setFromDate(event.target.value); }}
+            />
+            <span>至</span>
+            <input
+              type="date"
+              aria-label="結束日期"
+              min={minDate}
+              max={maxDate}
+              value={effectiveTo}
+              onChange={(event) => { setRangePreset('custom'); setToDate(event.target.value); }}
+            />
+          </div>
+          {!filtered.length && <small className="clinical-toolbar__hint">此區間無紀錄，暫顯示全部場次</small>}
+        </div>
+
+        <div className="clinical-toolbar__group clinical-toolbar__session">
+          <span className="clinical-toolbar__label">聚焦場次（同步圖表與明細）</span>
+          <div className="clinical-toolbar__stepper">
+            <button
+              type="button"
+              className="clinical-toggle"
+              disabled={selectedIndex <= 0}
+              aria-label="上一場次"
+              onClick={() => { if (selectedIndex > 0) onSelect(ordered[selectedIndex - 1].id); }}
+            >
+              ◀ 上一場
+            </button>
+            <select
+              className="compact-select"
+              value={selected.id}
+              onChange={(event) => onSelect(event.target.value)}
+              aria-label="選擇聚焦場次"
+            >
+              {[...ordered].reverse().map((item) => (
+                <option key={item.id} value={item.id}>
+                  {compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="clinical-toggle"
+              disabled={selectedIndex < 0 || selectedIndex >= ordered.length - 1}
+              aria-label="下一場次"
+              onClick={() => { if (selectedIndex >= 0 && selectedIndex < ordered.length - 1) onSelect(ordered[selectedIndex + 1].id); }}
+            >
+              下一場 ▶
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section className="card plan-card">
         <div className="section-header">
-          <CardTitle title="運動安排與遵從情形" detail={plan ? `${plan.note}・${plan.confirmedBy}` : undefined} icon="medical" />
+          <CardTitle title="運動安排、遵從度與強度分佈" detail={plan ? `${plan.note}・${plan.confirmedBy}（期間 ${compactDate(ordered[0].date)}–${compactDate(ordered.at(-1)!.date)}）` : undefined} icon="medical" />
           <Badge tone="neutral">平台不開立或調整處方</Badge>
         </div>
         {plan && period.end ? <>
           <p className="muted">本期統計從 {displayTime(plan.startDate)} 至 {displayTime(period.end)}，共 {period.weeks} 週。每週安排 {plan.weeklySessions} 場，沒有紀錄或未滿一週也算一週，完成率可超過 100%。</p>
           <dl className="stat-grid">
-            <div className="stat"><dt>安排</dt><dd>{plan.weeklySessions}<small>次/週・{plan.minutesPerSession} 分</small></dd></div>
+            <div className="stat"><dt>核定安排</dt><dd>{plan.weeklySessions}<small>次/週・{plan.minutesPerSession} 分</small></dd></div>
             <div className="stat"><dt>本期次數完成率</dt><dd>{period.percent === null ? '—' : <><CountUp value={period.percent} /><small>%（{period.sessions.length} 場 / {period.targetSessions} 場）</small></>}</dd></div>
-            <div className="stat"><dt><Term explain="依每分鐘 METs 計算，落在醫療團隊安排範圍內的時間比例。">強度在範圍內</Term></dt><dd><CountUp value={Math.round(100 * zones.target / totalZone)} /><small>%</small></dd></div>
-            <div className="stat stat--warn"><dt>超過心率上限</dt><dd>{period.overCeiling.readings}<small>筆（{period.overCeiling.sessions} 場）</small></dd></div>
+            <div className="stat"><dt><Term explain="依每分鐘 METs 計算，落在醫療團隊安排範圍內的時間比例。">目標強度比例</Term></dt><dd><CountUp value={Math.round(100 * zones.target / totalZone)} /><small>%</small></dd></div>
+            <div className="stat"><dt><Term explain="區間內各場次平均運動強度估計值。">平均強度</Term></dt><dd>{avgMetsAll}<small>METs</small></dd></div>
+            <div className="stat"><dt><Term explain="設備實際記錄的累積作功總量（千焦耳）。">累計作功</Term></dt><dd>{totalWork}<small>kJ</small></dd></div>
+            <div className="stat stat--warn"><dt>超過心率上限</dt><dd>{overReadings}<small>筆（{overSessionCount} 場）</small></dd></div>
             <div className="stat"><dt>心率缺測場次</dt><dd>{gapSessions.length}<small>場・{gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0)} 分</small></dd></div>
-            {before && after && <div className="stat"><dt>安靜心率</dt><dd>{before.restingBpm}→{after.restingBpm}<small>bpm</small></dd></div>}
+            <div className="stat"><dt>安靜心率</dt><dd>{before && after ? <>{before.restingBpm}→{after.restingBpm}<small>bpm</small></> : <small>尚無前後測</small>}</dd></div>
           </dl>
+          <div className="clinical-zone-wrap">
+            <ZoneBar zones={zones} low={plan.metsLow} high={plan.metsHigh} />
+          </div>
         </> : <p className="muted">{plan ? '本期尚無運動紀錄。' : '尚未設定運動計畫。'}</p>}
       </section>
 
       {plan && ordered.length > period.sessions.length && <p className="muted">以下趨勢與明細包含計畫前的 {ordered.length - period.sessions.length} 場紀錄。</p>}
-      <div className="trend-grid trend-grid--three">
-        <TrendChart title="運動前收縮壓" unit="mmHg" color="#3f7f95" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.before?.systolic ?? null }))} />
-        <TrendChart title="運動後收縮壓" unit="mmHg" color="#5b6f8f" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.after?.systolic ?? null }))} />
-        <TrendChart title="最高心率" unit="bpm" color="#a4462f" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.peakBpm, excluded: item.missingMinutes > 0 }))} note={`空心點為心率缺測場次。上限 ${plan?.bpmCeiling ?? '—'}。`} />
+      <div className="trend-grid">
+        <ClinicalBpChart sessions={ordered} selectedId={selected.id} onSelect={onSelect} />
+        <ClinicalHrChart sessions={ordered} ceiling={plan?.bpmCeiling} selectedId={selected.id} onSelect={onSelect} />
       </div>
 
       <div className="dashboard-grid dashboard-grid--medical">
         <section className="card">
           <div className="section-header">
-            <CardTitle title="場次生理紀錄" detail="心率、血氧、功率與強度" icon="pulse" />
-            <select className="compact-select" value={selected.id} onChange={(event) => onSelect(event.target.value)} aria-label="選擇場次">
-              {latestFirst(snapshot.sessions).map((item) => <option key={item.id} value={item.id}>{compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}{plan && item.date < plan.startDate && '（計畫前）'}</option>)}
-            </select>
+            <CardTitle title="場次逐分鐘生理紀錄" detail={`${compactDate(selected.date)}（${weekday(selected.date)}）${selected.time}・${equipmentInfo[selected.equipment].label}・${selected.source || '來源未提供'}`} icon="pulse" />
+            <div className="clinical-session-controls">
+              <button type="button" className="clinical-toggle" aria-pressed={showAllLanes} onClick={() => setShowAllLanes((prev) => !prev)}>
+                {showAllLanes ? '精簡 4 軌' : '展開踏頻／阻力'}
+              </button>
+              <select className="compact-select" value={selected.id} onChange={(event) => onSelect(event.target.value)} aria-label="選擇場次">
+                {[...ordered].reverse().map((item) => <option key={item.id} value={item.id}>{compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}{plan && item.date < plan.startDate && '（計畫前）'}</option>)}
+              </select>
+            </div>
           </div>
-          <MetricLanes session={selected} lanes={['bpm', 'spo2', 'watts', 'mets']} ceiling={plan?.bpmCeiling} laneHeight={64} />
+          <div className="clinical-session-meta">
+            <Badge tone="neutral">{selected.durationMinutes} / {selected.targetMinutes} 分</Badge>
+            <Badge tone="neutral">平均 {selected.avgMets} METs</Badge>
+            <Badge tone="neutral">作功 {selected.workKj} kJ</Badge>
+            <Badge tone={selected.rpe >= 7 ? 'amber' : 'neutral'}>RPE {selected.rpe}/10</Badge>
+            <Badge tone={selected.gap ? 'amber' : 'teal'}>心率覆蓋 {recordedPercent(selected)}%</Badge>
+            {selected.stoppedEarly && <Badge tone="red">提前中止</Badge>}
+          </div>
+          <MetricLanes session={selected} lanes={[...lanes]} ceiling={plan?.bpmCeiling} laneHeight={62} />
+          {selected.strength.length > 0 && (
+            <div className="clinical-strength">
+              <h3>數位重訓向心／離心紀錄</h3>
+              <div className="table-wrap">
+                <table className="sessions-table">
+                  <thead><tr><th>動作</th><th>組×次</th><th>向心（推出）</th><th>離心（收回）</th><th>離心／向心比</th></tr></thead>
+                  <tbody>
+                    {selected.strength.map((item) => (
+                      <tr key={item.exercise}>
+                        <th scope="row">{item.exercise}</th>
+                        <td>{item.sets} × {item.reps}</td>
+                        <td><span className="kg-bar"><i style={{ width: `${item.concentricKg * 3}px` }} />{item.concentricKg} kg</span></td>
+                        <td><span className="kg-bar kg-bar--ecc"><i style={{ width: `${item.eccentricKg * 3}px` }} />{item.eccentricKg} kg</span></td>
+                        <td>{(item.eccentricKg / Math.max(0.1, item.concentricKg)).toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <SessionSource session={selected} />
           <div className="section-actions">
             <button className="button button--outline" type="button" onClick={onOpenLedger}>查看這場的來源與版本</button>
+            <button className="button button--outline" type="button" onClick={onOpenReport}>開啟回診專業報表</button>
           </div>
         </section>
 
         <div className="dashboard-column">
           <section className="card">
-            <CardTitle title="安全事件" icon="stop" />
-            <ul className="attention-list">
-              {snapshot.alerts.map((alert) => (
-                <li key={alert.id} className={`attention-list__item attention-list__item--${alert.level === 'stop' ? 'red' : 'amber'}`}>
-                  <strong>{compactDate(alert.time.slice(0, 10))} {alert.title}</strong><p>{alert.detail}</p><small>{alert.resolution}</small>
-                </li>
-              ))}
-            </ul>
+            <CardTitle title="安全事件" detail={snapshot.alerts.length ? `共 ${snapshot.alerts.length} 筆` : '無異常觸發'} icon="stop" />
+            {snapshot.alerts.length ? (
+              <ul className="attention-list">
+                {snapshot.alerts.map((alert) => (
+                  <li key={alert.id} className={`attention-list__item attention-list__item--${alert.level === 'stop' ? 'red' : 'amber'}`}>
+                    <strong>{compactDate(alert.time.slice(0, 10))} {alert.title}</strong><p>{alert.detail}</p><small>{alert.resolution}</small>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">本個案目前無安全停止或異常警示紀錄。</p>
+            )}
           </section>
           <section className="card">
             <CardTitle title="資料品質" detail="進件檢查結果" icon="shield" />
-            <ul className="quality-list">
-              {snapshot.intake.map((item) => (
-                <li key={item.id}><Badge tone={item.check === 'complete' ? 'teal' : item.check === 'unknown-source' ? 'red' : 'amber'}>{qualityLabels[item.check]}</Badge><span>{item.sessionId ?? '未對應場次'}・{item.handling}</span></li>
-              ))}
-            </ul>
+            {snapshot.intake.length ? (
+              <ul className="quality-list">
+                {snapshot.intake.map((item) => (
+                  <li key={item.id}><Badge tone={item.check === 'complete' ? 'teal' : item.check === 'unknown-source' ? 'red' : 'amber'}>{qualityLabels[item.check]}</Badge><span>{item.sessionId ?? '未對應場次'}・{item.handling}</span></li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">本個案尚無進件品質稽核紀錄。</p>
+            )}
           </section>
         </div>
       </div>
+
+      <section className="card">
+        <div className="section-header">
+          <CardTitle
+            title="體適能與身體組成前後測對照（7 項）"
+            detail={before && after ? `${before.source}（目前共 ${snapshot.baselines.length} 筆實測紀錄）` : '需具兩次同項目實測始可比較，系統不補值'}
+            icon="body"
+          />
+          {snapshot.baselines.length >= 2 ? (
+            <div className="clinical-baseline-pickers">
+              <label>
+                <span>基準</span>
+                <select className="compact-select" aria-label="選擇前測日期" value={safeBeforeIdx} onChange={(event) => setBeforeIdx(Number(event.target.value))}>
+                  {snapshot.baselines.map((item, idx) => <option key={item.date + idx} value={idx}>{item.date}・{item.label}</option>)}
+                </select>
+              </label>
+              <span>→</span>
+              <label>
+                <span>追蹤</span>
+                <select className="compact-select" aria-label="選擇後測日期" value={safeAfterIdx} onChange={(event) => setAfterIdx(Number(event.target.value))}>
+                  {snapshot.baselines.map((item, idx) => <option key={item.date + idx} value={idx}>{item.date}・{item.label}</option>)}
+                </select>
+              </label>
+            </div>
+          ) : null}
+        </div>
+        {before && after ? (
+          <div className="compare-grid">
+            <CompareBar label="握力（肌少指標）" before={before.gripKg} after={after.gripKg} unit="kg" max={35} />
+            <CompareBar label="最大攝氧量 VO2max" before={before.vo2max} after={after.vo2max} unit="ml/kg/min" max={30} />
+            <CompareBar label="30 秒坐站（下肢肌力）" before={before.sitToStand} after={after.sitToStand} unit="次" max={20} />
+            <CompareBar label="骨骼肌重" before={before.muscleKg} after={after.muscleKg} unit="kg" max={30} />
+            <CompareBar label="體脂率" before={before.bodyFatPct} after={after.bodyFatPct} unit="%" max={45} better="down" />
+            <CompareBar label="體重" before={before.weightKg} after={after.weightKg} unit="kg" max={80} better="down" />
+            <CompareBar label="安靜心率" before={before.restingBpm} after={after.restingBpm} unit="bpm" max={100} better="down" />
+          </div>
+        ) : (
+          <p className="muted">本個案目前尚無完整前後測評估紀錄（系統嚴守不補值原則，待前／後測上傳後自動呈現 7 項對照）。</p>
+        )}
+      </section>
     </div>
   );
 }
@@ -637,19 +1127,22 @@ const verifyOptions: { mode: VerifyMode; label: string; explain: string }[] = [
 
 const reviewTime = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Taipei' });
 
-export function MedicalLedger({ snapshot, session, verify, review, busy, onSelectSession }: {
+export function MedicalLedger({ snapshot, session, verify, review, busy, onSelectSession, initialDraft = '', onConsumeDraft }: {
   snapshot: AuthorizedSnapshot;
   session: Session;
   verify: (versionId: string, mode: VerifyMode) => Promise<VerifyResult | undefined>;
   review?: (versionId: string, note: string) => Promise<boolean>;
   busy: boolean;
   onSelectSession: (id: string) => void;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }) {
   const chain = [...snapshot.versions].reverse();
   const [versionId, setVersionId] = useState(chain.at(-1)?.id ?? '');
   const [result, setResult] = useState<VerifyResult>();
   const [checkingId, setCheckingId] = useState<string | null>(null);
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialDraft);
+  const [fromAgentDraft, setFromAgentDraft] = useState(Boolean(initialDraft));
   const version = snapshot.versions.find((item) => item.id === versionId) ?? chain.at(-1);
   const reviews = (snapshot.reviews ?? []).filter((item) => item.versionId === version?.id);
   const shown = result?.versionId === version?.id ? result : undefined;
@@ -668,7 +1161,11 @@ export function MedicalLedger({ snapshot, session, verify, review, busy, onSelec
 
   async function recordReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (review && version && note.trim() && await review(version.id, note.trim())) setNote('');
+    if (review && version && note.trim() && await review(version.id, note.trim())) {
+      setNote('');
+      setFromAgentDraft(false);
+      onConsumeDraft?.();
+    }
   }
 
   const banner = `${snapshot.person.name}・${snapshot.person.id}・${displayTime(session.date)} ${session.time}・${session.id}・${session.source || '來源未提供'}`;
@@ -764,6 +1261,9 @@ export function MedicalLedger({ snapshot, session, verify, review, busy, onSelec
             </ul> : <p className="status-message">這個版本還沒有覆核紀錄。</p>}
             {review && (
               <form className="review-form" onSubmit={(event) => void recordReview(event)}>
+                {fromAgentDraft && (
+                  <p className="review-draft-banner">已帶入專業資料 Agent 預擬覆核草稿；請由醫療人員審閱修改後親自具名送出。</p>
+                )}
                 <label className="filter-control">新增具名覆核
                   <textarea rows={3} maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：已查閱缺測區間與來源，運動時間可採用。" />
                 </label>
