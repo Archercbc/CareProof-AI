@@ -24,6 +24,7 @@
 .elder-reminders p, .reminder-alert p { margin-top: 5px; font-size: 17px; color: var(--muted); }
 .elder-reminders [role="alert"] { color: var(--red); font-weight: 700; }
 .elder-reminders [role="status"] { color: var(--teal-dark); font-weight: 700; }
+.callout.family-reminder-sync { padding: 14px 18px; border-radius: 12px; font-size: 17px; }
 .card.reminder-phone { background: #e4eff2; border-color: #b5cdd4; }
 .reminder-line .section-actions { margin-left: auto; justify-content: flex-end; }
 .reminder-line > div:first-of-type { flex: 1 0 240px; }

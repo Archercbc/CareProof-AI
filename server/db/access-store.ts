@@ -111,6 +111,10 @@ export async function setLinkNotifications(tx: Db, caseId: string, linkId: strin
   await tx.query('update access_links set notifications = $3 where case_id = $1 and id = $2', [caseId, linkId, enabled]);
 }
 
+export async function setLinkScopes(tx: Db, caseId: string, link: Link): Promise<void> {
+  await tx.query('update access_links set scopes = $3 where case_id = $1 and id = $2', [caseId, link.id, link.scopes]);
+}
+
 export async function insertInvite(tx: Db, caseId: string, invite: StoredInvite): Promise<void> {
   await tx.query(
     `insert into access_invitations

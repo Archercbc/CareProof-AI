@@ -31,7 +31,7 @@ async function seedCaseRecords(db: Db, startedAt: number, caseId: string) {
   const demo = await seedDemo(db, caseId, createdAt, () => initialState(seed), seed.person);
   // 舊版自訂 caseId 可能撞到新示範編號，初始化授權要跟已存的個案走。
   const saved = demo ? seed : await storedCaseSeed(db, caseId);
-  const links = await initialLinks(db, caseId, startedAt, saved.sharedWith);
+  const links = await initialLinks(db, caseId, startedAt, saved.sharedWith, demo);
   const access = await seedAccess(db, caseId, createdAt, () => links);
   return { demo, access };
 }

@@ -5,7 +5,7 @@ import { Assistant } from './Assistant';
 import { casePath, RequestError, onSessionRejected, post, problemText, request } from './client';
 import { CaseDirectory } from './CaseDirectory';
 import { CareTeam } from './CareTeam';
-import { ElderReminders } from './ElderReminders';
+import { ElderReminders, FamilyReminders } from './ElderReminders';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
 import { findPage, rolePages, type PageId } from './pages';
@@ -332,7 +332,8 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const medicalSession = snapshot?.sessions.find((item) => item.id === medicalId) ?? session;
   const entry = findPage(page);
   // 這些頁面自帶主視覺或標題，不另外顯示頁首
-  const heroPage = page === 'elder-today' || page === 'elder-reminders' || page === 'family-overview' || page === 'team';
+  const heroPage = page === 'elder-today' || page === 'elder-reminders' || page === 'family-overview'
+    || page === 'family-reminders' || page === 'team';
   const actionable = (snapshot?.task && snapshot.task.status !== 'closed' ? 1 : 0) + (snapshot?.help?.status === 'notified' ? 1 : 0);
   const badges = role === 'care' ? { 'care-queue': actionable, 'care-safety': snapshot?.help?.status === 'notified' ? 1 : 0 } : {};
 
@@ -344,6 +345,9 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
       case 'family-overview': return <FamilyOverview snapshot={snapshot} session={session} notifications={team?.links.some((link) => link.status === 'active' && link.notifications) ?? false} onOpenTeam={() => move('team')} />;
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
+      case 'family-reminders': return <FamilyReminders personName={snapshot.person.name}
+        allowed={team?.links.some((link) => link.status === 'active' && link.scopes.includes('reminder-manage')) ?? false}
+        onRetry={() => void loadWorkspace()} />;
       case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-service': return <CareService snapshot={snapshot} busy={busy} onLog={logSessions} />;

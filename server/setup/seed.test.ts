@@ -25,7 +25,26 @@ test('seedCase：五個帳號、個案資料、三筆授權都種進去，授權
   const links = await db.query<{ account_id: string }>('select account_id from access_links order by seq desc');
   assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach']);
   const [sessions] = await db.query<{ n: number }>('select count(*) as n from exercise_sessions');
-  assert.equal(sessions.n, 13);
+  assert.equal(sessions.n, 24);
+});
+
+test('補種既有王奶奶個案的授權時，不自動開放家屬管理提醒', async (t) => {
+  const db = await openTestDb(t);
+  await seedDemo(db, 'CP-001', new Date(now()).toISOString(), initialState);
+  await seedDemoCases(db, now);
+  const [link] = await db.query<{ scopes: string[] }>(
+    "select scopes from access_links where case_id = 'CP-001' and account_id = 'family'");
+  assert.deepEqual(link.scopes, ['exercise-summary', 'care-status']);
+});
+
+test('身分與分享授權表啟用 RLS，沒有開放直接讀寫的原則', async (t) => {
+  const db = await openTestDb(t);
+  const tables = await db.query<{ relname: string }>(`
+    select relname from pg_class
+    where oid in ('public.profiles'::regclass, 'public.access_links'::regclass)
+      and relrowsecurity and not exists (select 1 from pg_policy where polrelid = pg_class.oid)
+    order by relname`);
+  assert.deepEqual(tables.map(({ relname }) => relname), ['access_links', 'profiles']);
 });
 
 test('seedCase 重跑：什麼都不再寫，已有的資料不被改', async (t) => {

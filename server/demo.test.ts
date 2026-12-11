@@ -5,6 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Account, AuthSession, AuthorizedSnapshot, CaseSummary, ChatResult, RelationshipView, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Role, VerifyMode, VerifyResult } from '../shared/demo.js';
+import type { Reminder } from '../shared/reminders.js';
 import { createAccess, demoProfiles } from './access.js';
 import { createApp } from './app.js';
 import type { Authenticator } from './auth.js';
@@ -156,7 +157,7 @@ test('沒帶 token、格式不對、token 無效、token 有效但 profiles 沒�
   }
   const lower = await api.json<AuthSession>('/auth/session', undefined, 200, { Authorization: 'bearer ' + elderToken });
   assert.equal(lower.account?.id, 'elder');
-  assert.equal((await (await api.login('elder')).snapshot()).sessions.length, 13);
+  assert.equal((await (await api.login('elder')).snapshot()).sessions.length, 24);
 });
 
 test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫入', async (t) => {
@@ -169,6 +170,9 @@ test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫
   ];
   const before = await snapshotOfDb();
   const calls: [string, unknown?][] = [
+    ['/family/reminders'],
+    ['/family/reminders', { reminders: [] }],
+    ['/relationships/reminders', { linkId: 'x', enabled: true }],
     ['/reminders'],
     ['/reminders', { reminders: [] }],
     ['/reminders/subscribe', {}],
@@ -195,7 +199,91 @@ test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫
   assert.deepEqual(await snapshotOfDb(), before);
 });
 
-test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不能代訂', async (t) => {
+test('家屬協助提醒與長輩共用同一份時程，保留衝突檢查且不開放裝置管理', async (t) => {
+  const api = await fixture(t);
+  const family = await api.login('family');
+  const elder = await api.login('elder');
+  const path = '/family/reminders';
+  const initial = await elder.request<{ reminders: Reminder[] }>('/reminders');
+  assert.deepEqual(await family.request(path), { reminders: initial.reminders });
+  const schedule = [{ kind: 'water', time: '09:25' }, { kind: 'medication', time: '13:15' }, { kind: 'exercise', time: '16:00' }];
+  await family.request(path, { previous: initial.reminders, reminders: [schedule[0], schedule[0]] }, 400);
+  await family.request(path, { previous: initial.reminders, reminders: [{ kind: 'water', time: '25:00' }] }, 400);
+  const saved = await family.request(path, { previous: initial.reminders, reminders: schedule });
+  assert.deepEqual(saved, { reminders: schedule });
+  assert.deepEqual(await elder.request('/reminders'), { reminders: schedule, publicKey: null });
+  assert.match((await elder.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /13:15 吃藥/);
+  await elder.request('/reminders', { previous: initial.reminders, reminders: [] }, 409);
+  await elder.request('/reminders', { previous: schedule, reminders: [] });
+  await family.request(path, { previous: schedule, reminders: initial.reminders }, 409);
+  assert.deepEqual(await family.request(path), { reminders: [] });
+  for (const endpoint of ['status', 'test', 'subscribe', 'unsubscribe']) {
+    await family.request('/reminders/' + endpoint, {}, 403);
+  }
+  for (const role of ['elder', 'care', 'coach', 'medical'] as const) {
+    const client = await api.login(role);
+    await client.request(path, undefined, 403);
+    await client.request(path, { previous: [], reminders: schedule }, 403);
+  }
+  for (const query of ['?caseId=CP-002', '?caseId=CP-001&caseId=CP-002']) {
+    await family.request(path + query, undefined, 403);
+    await family.request(path + query, { previous: [], reminders: schedule }, 403);
+  }
+});
+
+test('家屬協助提醒需另獲長輩同意，撤回、重新邀請與到期都不能沿用舊權限', async (t) => {
+  let clock = Date.now();
+  const api = await fixture(t, () => clock);
+  const family = await api.login('family');
+  const elder = await api.login('elder');
+  const route = '/relationships/reminders';
+  const path = '/family/reminders';
+  const team = await elder.relationships();
+  const link = team.links.find((l) => l.account.id === family.account.id)!;
+  const other = team.links.find((l) => l.account.role === 'coach')!;
+  const command = { linkId: link.id, enabled: false };
+  assert.ok(link.scopes.includes('reminder-manage'));
+  await family.request(route, command, 403);
+  await elder.request(route, { ...command, enabled: 'on' }, 400);
+  await elder.request(route, { ...command, linkId: other.id }, 404);
+  await elder.request(route, command);
+  const initial = await elder.request<{ reminders: Reminder[] }>('/reminders');
+  const denied = async () => {
+    await family.request(path, undefined, 403);
+    await family.request(path, { previous: initial.reminders, reminders: [] }, 403);
+  };
+  await denied();
+  assert.equal((await family.snapshot()).person.id, 'CP-001');
+  await family.request('/relationships/notifications', { enabled: true });
+  await denied();
+  await elder.request(route, { ...command, enabled: true });
+  assert.deepEqual(await family.request(path), { reminders: initial.reminders });
+  await elder.request('/relationships/revoke', { linkId: link.id });
+  await denied();
+  await connect(elder, family, true);
+  await denied();
+  await elder.request(route, { ...command, enabled: true }, 404);
+  const renewed = (await family.relationships()).links.find((item) => item.status === 'active')!;
+  await elder.request(route, { linkId: renewed.id, enabled: true });
+  await family.request(path);
+  clock = Date.parse(renewed.expiresAt);
+  await denied();
+  await elder.request(route, { linkId: renewed.id, enabled: true }, 404);
+});
+
+test('家屬協助提醒在交易開始前被取消，舊畫面不能再改動長輩的時程', async (t) => {
+  const hook = beforeNextTransaction(await openTestDb(t));
+  const api = await fixture(t, undefined, hook.db);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const link = (await family.relationships()).links[0];
+  const initial = await elder.request<{ reminders: Reminder[] }>('/reminders');
+  hook.arm(() => elder.request('/relationships/reminders', { linkId: link.id, enabled: false }));
+  await family.request('/family/reminders', { previous: initial.reminders, reminders: [] }, 403);
+  assert.deepEqual(await elder.request('/reminders'), initial);
+});
+
+test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不能使用本人端點', async (t) => {
   const api = await fixture(t);
   const elder = await api.login('elder');
   const family = await api.login('family');
@@ -671,7 +759,7 @@ test('保留運動時間與心率缺口，教練可查逐分鐘資料', async (t
   const api = await fixture(t);
   const coach = await api.login('coach');
   const snapshot = await coach.snapshot();
-  assert.equal(snapshot.sessions.length, 13);
+  assert.equal(snapshot.sessions.length, 24);
   assert.equal(snapshot.task, null);
   assert.equal(snapshot.help, null);
   assert.deepEqual(snapshot.timeline, []);
@@ -703,13 +791,13 @@ test('家屬只收到運動與接續摘要，接收求助通知取決於本人�
   await elder.action({ role: 'elder', action: 'report', note });
   await elder.action({ role: 'elder', action: 'help' });
   const snapshot = await family.snapshot();
-  assert.equal(snapshot.sessions.length, 13);
+  assert.equal(snapshot.sessions.length, 24);
   assert(snapshot.sessions.every((session) => session.samples.length === 0 && !session.source));
   assert(snapshot.sessions.every((session) => session.avgBpm === null && session.before === null && session.avgMets > 0));
   assert.deepEqual(snapshot.baselines, []);
   assert(snapshot.agentLog.every(({ agent }) => agent === 'family'));
   assert.equal(snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId)?.missingMinutes, 4);
-  assert.equal((await elder.snapshot()).sessions.length, 13);
+  assert.equal((await elder.snapshot()).sessions.length, 24);
   assert.equal(snapshot.task?.status, 'pending');
   assert.equal(snapshot.task?.report, '');
   assert.equal(snapshot.help, null);
@@ -858,7 +946,7 @@ test('主動求助等候居服接手，重設個案活動保留授權', async (t
   assert.deepEqual(await elder.relationships(), relationships);
 });
 
-test('居服員可登錄新場次，重設後回到原本 13 場', async (t) => {
+test('居服員可登錄新場次，重設後回到原本 24 場', async (t) => {
   const api = await fixture(t);
   const care = await api.login('care');
   const family = await api.login('family');
@@ -878,7 +966,7 @@ test('居服員可登錄新場次，重設後回到原本 13 場', async (t) => 
   await coach.request<ApiError>('/sessions', { entries: [draft] }, 403);
   await care.request<ApiError>('/sessions', { entries: [] }, 400);
   const logged = await care.request<AuthorizedSnapshot>('/sessions', { entries: [draft] });
-  assert.equal(logged.sessions.length, 14);
+  assert.equal(logged.sessions.length, 25);
   const familyView = (await family.snapshot()).sessions.find((item) => item.date === '2026-12-08');
   assert(familyView);
   assert.equal(familyView.time, '09:40');
@@ -904,9 +992,9 @@ test('居服員可登錄新場次，重設後回到原本 13 場', async (t) => 
   assert.equal(gapSession.missingMinutes, 20);
   assert.equal(gapSession.samples.length, 0);
   await care.request<ApiError>('/sessions', { entries: [draft] }, 409);
-  assert.equal((await care.snapshot()).sessions.length, 15);
+  assert.equal((await care.snapshot()).sessions.length, 26);
   const reset = await elder.action({ role: 'elder', action: 'reset' });
-  assert.equal(reset.sessions.length, 13);
+  assert.equal(reset.sessions.length, 24);
   assert.equal(reset.sessions.some((item) => item.date === '2026-12-08'), false);
 });
 
@@ -956,10 +1044,10 @@ test('關掉 app 再用同一個資料庫重建，資料還在而且每一版仍
   const medical = await second.login('medical');
   await connect(elder2, medical);
   const own = await (await second.login('care')).snapshot();
-  assert.equal(own.sessions.length, 14);
+  assert.equal(own.sessions.length, 25);
   assert.equal(own.task?.status, 'accepted');
   assert.equal(own.timeline.length, 4);
-  assert.equal(own.agentLog.length, 8 + 3);
+  assert.equal(own.agentLog.length, 13 + 3);
   const snapshot = await medical.snapshot();
   assert.equal(snapshot.versions.length, 2);
   assert.equal(snapshot.versions[0].time, '2026-11-19T09:00:00+08:00');
@@ -970,7 +1058,7 @@ test('關掉 app 再用同一個資料庫重建，資料還在而且每一版仍
   }
 });
 
-test('重建後 reset 仍回 13 場，而且換新的 salt', async (t) => {
+test('重建後 reset 仍回 24 場，而且換新的 salt', async (t) => {
   const first = await fixture(t);
   const elder = await first.login('elder');
   const medical = await first.login('medical');
@@ -984,7 +1072,7 @@ test('重建後 reset 仍回 13 場，而且換新的 salt', async (t) => {
   // 授權已入庫：重建後 medical 的連結還在，不能再邀請一次（會是 409）
   await elder2.request<ApiError>('/relationships/invite', { accountId: 'medical', days: 7 }, 409);
   const reset = await elder2.action({ role: 'elder', action: 'reset' });
-  assert.equal(reset.sessions.length, 13);
+  assert.equal(reset.sessions.length, 24);
   const after = (await medical2.snapshot()).versions;
   assert.equal(after.length, 1);
   assert.notEqual(after[0].sourceDigest, before);
@@ -998,9 +1086,9 @@ test('空庫才種子：兩個 seedCase 同時執行仍只有一份種子', asyn
   const db = await openTestDb(t);
   await Promise.all([seedCase(db, Date.now), seedCase(db, Date.now)]);
   assert.equal(await count(db, 'profiles'), 5);
-  assert.equal(await count(db, 'exercise_sessions'), 13);
+  assert.equal(await count(db, 'exercise_sessions'), 24);
   assert.equal(await count(db, 'timeline_events'), 1);
-  assert.equal(await count(db, 'agent_log_entries'), 8);
+  assert.equal(await count(db, 'agent_log_entries'), 13);
   assert.equal(await count(db, 'record_versions'), 1);
   assert.equal(await count(db, 'access_links'), 3);
 });
@@ -1075,8 +1163,8 @@ test('寫入中途失敗整批回滾', async (t) => {
   const api = await fixture(t, undefined, db);
   const care = await api.login('care');
   await care.request<ApiError>('/sessions', { entries: [{ ...loggedDraft, bpm: 130 }] }, 500);
-  assert.equal((await care.snapshot()).sessions.length, 13);
-  assert.equal(await count(real, 'exercise_sessions'), 13);
+  assert.equal((await care.snapshot()).sessions.length, 24);
+  assert.equal(await count(real, 'exercise_sessions'), 24);
   assert.equal(await count(real, 'extra_intake'), 0);
 });
 
@@ -1124,7 +1212,7 @@ test('重建 app 後（同一個資料庫）profiles 仍是 5 筆，登入照常
   await first.stop();
   const second = await fixture(t, undefined, first.db);
   assert.equal(await count(second.db, 'profiles'), 5);
-  assert.equal((await (await second.login('elder')).snapshot()).sessions.length, 13);
+  assert.equal((await (await second.login('elder')).snapshot()).sessions.length, 24);
   assert.equal((await second.login('care')).account.name, '林怡君');
 });
 
@@ -1167,7 +1255,7 @@ test('撤回後重建 app，被撤回的帳號讀個案仍是 403', async (t) =>
 
   const second = await fixture(t, undefined, first.db);
   await (await second.login('coach')).request<ApiError>('/demo', undefined, 403);
-  assert.equal((await (await second.login('care')).snapshot()).sessions.length, 13);
+  assert.equal((await (await second.login('care')).snapshot()).sessions.length, 24);
 });
 
 test('接受邀請半途失敗整批回滾：邀請仍是 pending，沒有新連結', async (t) => {
@@ -1336,7 +1424,7 @@ test('具名紀錄：交易開始前醫療連結被撤回，交易內再查一�
   assert.equal(await count(real, 'reviews'), 0);
 });
 
-test('登錄場次：交易開始前居服員連結被撤回，交易內再查一次，回 403 且場次仍是 13', async (t) => {
+test('登錄場次：交易開始前居服員連結被撤回，交易內再查一次，回 403 且場次仍是 24', async (t) => {
   const real = await openTestDb(t);
   const hook = beforeNextTransaction(real);
   const api = await fixture(t, undefined, hook.db);
@@ -1346,7 +1434,7 @@ test('登錄場次：交易開始前居服員連結被撤回，交易內再查�
   assert(link);
   hook.arm(() => elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id }));
   await care.request<ApiError>('/sessions', { entries: [loggedDraft] }, 403);
-  assert.equal(await count(real, 'exercise_sessions'), 13);
+  assert.equal(await count(real, 'exercise_sessions'), 24);
 });
 
 test('居服員動作：交易開始前連結被撤回，交易內再查一次，接手回 403 且待辦狀態沒變', async (t) => {
@@ -1409,7 +1497,7 @@ test('兩個寫入並行都成功且不重複（需要 TEST_DATABASE_URL）', on
     care.request('/sessions', { entries: [loggedDraft] }),
     care.request('/sessions', { entries: [other] }),
   ]);
-  assert.equal((await care.snapshot()).sessions.length, 15);
+  assert.equal((await care.snapshot()).sessions.length, 26);
 });
 
 test('查驗和寫入、reset 串行：個案鎖放開前不回應（需要 TEST_DATABASE_URL）', onlyPostgres, async (t) => {

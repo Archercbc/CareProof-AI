@@ -9,7 +9,7 @@ import { addReview, listReviews } from './db/review-store.js';
 import { createDemo, DemoError, type Guard } from './demo.js';
 import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
 import { readPushUsers } from './push-auth.js';
-import { hasPhone, readReminders, saveReminders, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
+import { hasPhone, readReminders, saveReminders, saveRemindersIn, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
 import { chatReply, project } from './workspace.js';
 
 const actionRoles = {
@@ -314,8 +314,15 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     return { account: (await findIdentity(request))?.account ?? null } satisfies AuthSession;
   });
   route('GET', '/auth/demo-switch', () => ({ enabled: demoSwitch }));
+  async function reminderIdentity(request: Request) {
+    const identity = await requireIdentity(request);
+    const ids = new URL(request.url).searchParams.getAll('caseId');
+    if (ids.length > 1 || (ids.length && ids[0] !== defaultCaseId)) throw new DemoError(403, '不能管理這位長輩的提醒。');
+    return identity;
+  }
+
   async function reminderOwner(request: Request) {
-    const { account, authUserId } = await requireIdentity(request);
+    const { account, authUserId } = await reminderIdentity(request);
     if (account.role !== 'elder' || !defaultAccess.isOwner(account)) throw new DemoError(403, '只有長輩本人可以管理提醒。');
     return { id: account.id, authUserId };
   }
@@ -336,6 +343,21 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     const reminders = parseReminders(input.reminders);
     await saveReminders(db, owner, reminders, parseReminders(input.previous));
     return { reminders };
+  });
+  route('GET', '/family/reminders', async ({ request }) => {
+    const { account, authUserId } = await reminderIdentity(request);
+    return defaultAccess.withFamilyReminders(account, authUserId, async (tx, owner) => ({
+      reminders: await readReminders(tx, owner),
+    }));
+  });
+  route('POST', '/family/reminders', async ({ request, body }) => {
+    const { account, authUserId } = await reminderIdentity(request);
+    return defaultAccess.withFamilyReminders(account, authUserId, async (tx, owner) => {
+      const input = readObject(body);
+      const reminders = parseReminders(input.reminders);
+      await saveRemindersIn(tx, owner, reminders, parseReminders(input.previous));
+      return { reminders };
+    });
   });
   route('POST', '/reminders/subscribe', async ({ request, body }) => {
     const owner = await reminderOwner(request);
@@ -388,6 +410,13 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     const body = readObject(input);
     const linkId = readText(body.linkId, 80, '請選擇要撤回的分享授權。');
     return await access.revoke(account, linkId);
+  });
+  route('POST', '/relationships/reminders', async ({ request, body }) => {
+    const { account, authUserId } = await reminderIdentity(request);
+    defaultAccess.requireOwner(account);
+    const { linkId, enabled } = readObject(body);
+    if (typeof enabled !== 'boolean') throw new DemoError(400, '請選擇是否允許家屬協助設定提醒。');
+    return defaultAccess.setReminderAccess(account, authUserId, readText(linkId, 80, '請選擇家屬。'), enabled);
   });
   route('POST', '/relationships/notifications', async ({ request, body }) => {
     const { account, access } = await relationshipContext(request);

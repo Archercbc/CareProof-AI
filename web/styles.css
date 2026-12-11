@@ -329,6 +329,9 @@ button:focus:not(:focus-visible) { outline: none; }
 .term-selector label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .term-selector label:has(:checked) { border-color: #77917a; background: var(--teal-light); }
 .checkbox-field { display: flex; align-items: flex-start; gap: 7px; font-size: 14px; }
+.team-reminder-access { padding: 12px; margin: 0 0 12px; background: var(--teal-light); border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; }
+.team-reminder-access input { flex: none; width: 20px; height: 20px; margin: 2px 3px 0 0; accent-color: var(--teal-dark); }
+.team-reminder-access small { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; line-height: 1.6; }
 .invite-result { margin-top: 15px; padding: 12px; border: 1px dashed #ad8c54; border-radius: 7px; background: #fbedd0; }
 .invite-result h3 { font-size: 16px; }
 .invite-result p { font-size: 13px; color: var(--muted); }

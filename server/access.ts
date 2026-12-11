@@ -4,7 +4,7 @@ import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import {
   insertInvite, insertLink, listInvites, listLinks, listSharedCases, setInviteStatus, setLinkNotifications,
-  setLinkRevoked, type StoredInvite,
+  setLinkRevoked, setLinkScopes, type StoredInvite,
 } from './db/access-store.js';
 import { findProfileByAuthUser, listProfiles, type Profile } from './db/profile-store.js';
 import { DemoError } from './demo.js';
@@ -45,7 +45,8 @@ function makeLink(
     id: randomUUID(),
     account,
     caseId,
-    scopes: [...account.scopes],
+    // 協助設定提醒由本人逐一授權，重新邀請不能沿用。
+    scopes: account.scopes.filter((scope) => scope !== 'reminder-manage'),
     grantedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + days * day).toISOString(),
     notifications: account.role === 'family' && notifications,
@@ -79,11 +80,18 @@ export function hasScope(link: Link | null, scope: AccessScope) {
 }
 
 /** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
-export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[]): Promise<Link[]> {
+export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[], newCase = false): Promise<Link[]> {
   const directory = await readDirectory(db);
   return directory.accounts
     .filter(({ id, role }) => accountIds ? accountIds.includes(id) : role !== 'medical')
-    .map((account) => makeLink(account, caseId, now, 30, false));
+    .map((account) => {
+      const link = makeLink(account, caseId, now, 30, false);
+      // 只有新建的王奶奶示範個案預設開放給示範家屬，不改既有分享範圍。
+      if (newCase && caseId === defaultCaseId && account.id === 'family' && account.role === 'family') {
+        link.scopes.push('reminder-manage');
+      }
+      return link;
+    });
 }
 
 export async function createAccess(db: Db, now: () => number, caseId = defaultCaseId) {
@@ -243,6 +251,39 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     });
   }
 
+  async function setReminderAccess(account: Account, authUserId: string, linkId: string, enabled: boolean) {
+    requireOwner(account);
+    return mutate(async (tx, links, invitations, directory) => {
+      const [owner] = await tx.query("select id from profiles where id = $1 and auth_user_id = $2 and role = 'elder' for share",
+        [ownerId, authUserId]);
+      if (!owner || caseId !== defaultCaseId) throw new DemoError(403, '只有長輩本人能變更提醒授權。');
+      const link = links.find((item) => item.id === linkId);
+      if (!link || link.account.role !== 'family' || findActiveLink(links, directory, link.account.id) !== link) {
+        throw new DemoError(404, '找不到有效的家屬授權。');
+      }
+      link.scopes = link.scopes.filter((scope) => scope !== 'reminder-manage');
+      if (enabled) link.scopes.push('reminder-manage');
+      await setLinkScopes(tx, caseId, link);
+      return buildView(links, invitations, account, directory);
+    });
+  }
+
+  async function withFamilyReminders<T>(account: Account, authUserId: string,
+    operation: (tx: Db, owner: { id: string; authUserId: string }) => Promise<T>) {
+    const denied = () => new DemoError(403, '請由長輩在照護團隊開啟「協助設定提醒」。');
+    if (caseId !== defaultCaseId || account.role !== 'family') throw denied();
+    return db.transaction(async (tx) => {
+      // 和撤權共用個案鎖，取得鎖後再核對身分與有效期限。長輩帳號由伺服器決定。
+      await lockCase(tx, caseId);
+      const [owner] = await tx.query<{ id: string; authUserId: string }>(
+        `select e.id, e.auth_user_id as "authUserId" from profiles e, profiles f
+         where e.id = $1 and e.role = 'elder' and f.id = $2 and f.auth_user_id = $3 and f.role = 'family'
+         for update of e for share of f`, [ownerId, account.id, authUserId]);
+      if (!owner || !await hasScopeIn(tx, account.id, 'reminder-manage')) throw denied();
+      return operation(tx, owner);
+    });
+  }
+
   async function setNotifications(account: Account, enabled: boolean) {
     return mutate(async (tx, links, invitations, directory) => {
       const link = findActiveLink(links, directory, account.id);
@@ -255,5 +296,6 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
     });
   }
 
-  return { accountForAuthUser, authorizedCases, isOwner, requireOwner, relationships, activeLink, activeLinkIn, hasScopeIn, issue, accept, revoke, setNotifications };
+  return { accountForAuthUser, authorizedCases, isOwner, requireOwner, relationships, activeLink, activeLinkIn,
+    hasScopeIn, issue, accept, revoke, setNotifications, setReminderAccess, withFamilyReminders };
 }
