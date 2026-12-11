@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createECDH, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
 import { createDemo } from './demo.js';
 import { once, type Slot } from './host.js';
-import { openTestDb } from './db/testing.js';
+import { openTestDb, seedPushUsers } from './db/testing.js';
 import { seedCase, seedDemoCases } from './setup/seed.js';
 
 const onlyPostgres = { skip: process.env.TEST_DATABASE_URL ? false : '沒有 TEST_DATABASE_URL，PGlite 單連線下沒有意義' };
@@ -40,12 +41,12 @@ function fakeAuthenticator() {
 
 const bearer = (token: string) => ({ Authorization: 'Bearer ' + token });
 
-async function fixture(t: TestContext, now?: () => number, db?: Db) {
+async function fixture(t: TestContext, now?: () => number, db?: Db, push?: Parameters<typeof createApp>[0]['push']) {
   const store = db ?? await openTestDb(t);
   // 後端啟動不再種子：先照 npm run db:seed 的方式種子（已有就不動）
   await seedCase(store, now ?? Date.now);
   const { authenticator, control } = fakeAuthenticator();
-  const app = await createApp({ db: store, authenticator, now });
+  const app = await createApp({ db: store, authenticator, now, push });
   // 沒有 HTTP server 可關；留著讓「關掉再重建」的測試維持原本的寫法
   const stop = async () => {};
 
@@ -168,6 +169,12 @@ test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫
   ];
   const before = await snapshotOfDb();
   const calls: [string, unknown?][] = [
+    ['/reminders'],
+    ['/reminders', { reminders: [] }],
+    ['/reminders/subscribe', {}],
+    ['/reminders/unsubscribe', {}],
+    ['/reminders/status', {}],
+    ['/reminders/test', {}],
     ['/cases'],
     ['/relationships'],
     ['/relationships/invite', { accountId: 'medical', days: 7 }],
@@ -186,6 +193,68 @@ test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫
     await api.json<ApiError>(path, body, 401, bearer('garbage'));
   }
   assert.deepEqual(await snapshotOfDb(), before);
+});
+
+test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不能代訂', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  await family.request('/reminders', undefined, 403);
+  await family.request('/reminders', { reminders: [] }, 403);
+  await family.request('/reminders/subscribe', {}, 403);
+  const initial = await elder.request<{ reminders: { kind: string }[]; publicKey: string | null }>('/reminders');
+  assert.equal(initial.publicKey, null);
+  assert.equal(initial.reminders.some((item) => item.kind === 'medication'), false);
+  const water = { kind: 'water', time: '10:15' };
+  const saved = { reminders: [water, { kind: 'medication', time: '17:30' }] };
+  await elder.request('/reminders', { ...saved, previous: initial.reminders });
+  // 第二台裝置用原來的清單改喝水時間，不能把剛新增的吃藥提醒蓋掉。
+  await elder.request('/reminders', { reminders: [water], previous: initial.reminders }, 409);
+  const chat = await elder.request<ChatResult>('/chat', { message: '我的提醒' });
+  assert.match(chat.reply, /10:15 喝水.*17:30 吃藥/);
+  assert.doesNotMatch((await family.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /17:30/);
+  for (const reminders of [[water, water], [{ ...water, time: '24:00' }], [{ ...water, kind: 'other' }], ['10:15']]) {
+    await elder.request('/reminders', { reminders, previous: saved.reminders }, 400);
+  }
+  const next = await fixture(t, undefined, api.db);
+  assert.deepEqual(await (await next.login('elder')).request('/reminders'), { ...saved, publicKey: null });
+  await elder.request('/reminders', { reminders: [] }, 400);
+  await elder.request('/reminders', { reminders: [], previous: saved.reminders });
+  assert.match((await elder.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /尚未設定/);
+  assert.deepEqual(await elder.request('/reminders'), { reminders: [], publicKey: null });
+});
+
+test('裝置推播只會送到本人已登記的瀏覽器，拒絕內網網址與無效金鑰', async (t) => {
+  const sent: string[] = [];
+  const api = await fixture(t, undefined, undefined, {
+    publicKey: 'public-test-key',
+    send: async ({ endpoint }, kind) => { sent.push(kind + ' ' + endpoint); },
+  });
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const key = async () => (await elder.request<{ publicKey: string | null }>('/reminders')).publicKey;
+  assert.equal(await key(), null, '無法查核 Auth 時仍可使用站內提醒');
+  await seedPushUsers(api.db);
+  assert.equal(await key(), 'public-test-key', 'Auth 恢復後重新載入即可啟用推播');
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/example';
+  const keys = { p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') };
+  for (const url of ['http://127.0.0.1/test', 'https://fcm.googleapis.com.attacker.test/push', 'https://example.com@web.push.apple.com/abc']) {
+    await elder.request('/reminders/subscribe', { subscription: { endpoint: url, keys } }, 400);
+  }
+  await elder.request('/reminders/subscribe', { subscription: { endpoint, keys: { ...keys, auth: 'bad' } } }, 400);
+  await elder.request('/reminders/test', { endpoint }, 404);
+  await elder.request('/reminders/subscribe', { subscription: { endpoint, keys } });
+  const status = (auth: string) => elder.request('/reminders/status', { subscription: { endpoint, keys: { ...keys, auth } } });
+  assert.deepEqual(await status(keys.auth), { subscribed: true });
+  assert.deepEqual(await status(randomBytes(16).toString('base64url')), { subscribed: false });
+  await family.request('/reminders/test', { endpoint }, 403);
+  await family.request('/reminders/unsubscribe', { endpoint }, 403);
+  await elder.request('/reminders/test', { endpoint });
+  await elder.request('/reminders/test', { endpoint }, 429);
+  await elder.request('/reminders/unsubscribe', { endpoint });
+  assert.deepEqual(await status(keys.auth), { subscribed: false });
+  await elder.request('/reminders/test', { endpoint }, 404);
+  assert.deepEqual(sent, ['test ' + endpoint]);
 });
 
 test('展示模式開關可查詢；切換、登入、登出端點都已移除，Cookie 不能當登入憑證', async (t) => {

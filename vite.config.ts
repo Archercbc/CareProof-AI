@@ -15,5 +15,12 @@ export default defineConfig({
   build: {
     outDir: 'backend/public',
     emptyOutDir: true,
+    // 推播 worker 需位於網站根目錄，才能在長輩關掉頁面後從通知開啟工作區。
+    rollupOptions: {
+      input: { index: 'index.html', 'push-sw': 'push-sw.ts' },
+      output: {
+        entryFileNames: ({ name }) => name === 'push-sw' ? 'push-sw.js' : 'assets/[name]-[hash].js',
+      },
+    },
   },
 });

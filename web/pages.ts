@@ -2,7 +2,7 @@ import type { Role } from '../shared/demo.js';
 import type { IconName } from './icon';
 
 export type PageId =
-  | 'elder-today' | 'elder-history' | 'elder-body'
+  | 'elder-today' | 'elder-history' | 'elder-body' | 'elder-reminders'
   | 'family-overview' | 'family-weekly'
   | 'care-queue' | 'care-safety' | 'care-service'
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
@@ -15,6 +15,7 @@ export type PageEntry = { id: PageId; label: string; icon: IconName; title: stri
 export const rolePages: Record<Role, PageEntry[]> = {
   elder: [
     { id: 'elder-today', label: '今天的運動', icon: 'home', title: '今天的運動', lead: '這場運動了幾分鐘、有沒有沒收到心跳、要不要補充當時情形。' },
+    { id: 'elder-reminders', label: '我的提醒', icon: 'help', title: '我的提醒', lead: '依照每天的作息，設定喝水、運動和吃藥時間。' },
     { id: 'elder-history', label: '運動日曆', icon: 'calendar', title: '運動日曆', lead: '這個月每一天動了什麼。' },
     { id: 'elder-body', label: '身體變化', icon: 'body', title: '身體變化', lead: '看看最近的量測，和第一次相比有什麼變化。' },
   ],

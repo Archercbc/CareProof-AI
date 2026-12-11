@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 const shapes = {
+  pill: <><path d="M4.3 12.9 12.9 4.3a4.8 4.8 0 0 1 6.8 6.8l-8.6 8.6a4.8 4.8 0 0 1-6.8-6.8ZM8.6 8.6l6.8 6.8" /></>,
   home: <><path d="m2.8 11 9.2-7.4 9.2 7.4M5.4 10v9.6h13.2V10" /><path d="M9 14.2h1.7l1.1-2.1 1.5 3.9 1.1-1.8H16" /></>,
   logout: <path d="M10 5H5v14h5m3-7h8m-3.5-3.5 3.5 3.5-3.5 3.5" />,
   pulse: <path d="M2 12h5l2.5-6 4.5 12 3-6h5" />,

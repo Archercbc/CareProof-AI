@@ -6,6 +6,8 @@ import {
   type JWTVerifyGetKey,
 } from 'jose';
 import { createSupabaseAuthenticator } from './auth.js';
+import { openPg } from './db/db.js';
+import { readPushUsers } from './push-auth.js';
 
 const url = 'http://127.0.0.1:54321';
 const userId = '00000000-0000-4000-8000-000000000003';
@@ -332,6 +334,9 @@ test('真的 Supabase：通過；登出、停權、刪帳號後同一個 token �
   const realPublishableKey = process.env.TEST_SUPABASE_PUBLISHABLE_KEY as string;
   const admin = { 'Content-Type': 'application/json', apikey: secretKey, Authorization: 'Bearer ' + secretKey };
   const auth = createSupabaseAuthenticator({ url: base, publishableKey: realPublishableKey });
+  // openTestDb 建的是隔離資料庫，只有 Supabase 主庫看得到真的 auth.users。
+  const authDb = process.env.TEST_DATABASE_URL ? openPg(process.env.TEST_DATABASE_URL) : undefined;
+  if (authDb) t.after(() => authDb.close());
 
   // 建一個隨機帳號並登入；先登記清理再檢查結果：只刪這次自己建的那個 id（已被刪掉的再刪也無妨）
   async function signUp() {
@@ -345,6 +350,7 @@ test('真的 Supabase：通過；登出、停權、刪帳號後同一個 token �
       await fetch(`${base}/auth/v1/admin/users/${id}`, { method: 'DELETE', headers: admin });
     });
     assert.equal(created.status, 200);
+    if (authDb) assert.ok((await readPushUsers(authDb, [id])).has(id));
     const login = await fetch(base + '/auth/v1/token?grant_type=password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: realPublishableKey },
@@ -384,4 +390,9 @@ test('真的 Supabase：通過；登出、停權、刪帳號後同一個 token �
   const deleted = await fetch(`${base}/auth/v1/admin/users/${removed.id}`, { method: 'DELETE', headers: admin });
   assert.equal(deleted.status, 200);
   assert.equal(await auth.verify(removed.token), null);
+
+  if (authDb) {
+    const eligible = await readPushUsers(authDb, [id, banned.id, removed.id]);
+    assert.deepEqual([...eligible.keys()], [id], '登出保留推播資格，停權或刪帳後不再推播');
+  }
 });

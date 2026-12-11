@@ -41,6 +41,7 @@ const envKeys = [
   ['SUPABASE_PUBLISHABLE_KEY', 'PUBLISHABLE_KEY'],
   ['SUPABASE_SECRET_KEY', 'SECRET_KEY'],
   ['DATABASE_URL', 'DB_URL'],
+  ['PUSH_AUTH_DATABASE_URL', 'DB_URL'],
 ] as const;
 
 /**
@@ -51,7 +52,7 @@ export function envFileMismatches(fileContent: string, statusOutput: string): st
   const file = parseStatus(fileContent);
   const status = parseStatus(statusOutput);
   return envKeys
-    .filter(([fileKey, statusKey]) => (fileKey !== 'DATABASE_URL' || file.get(fileKey)) && file.get(fileKey) !== status.get(statusKey))
+    .filter(([fileKey, statusKey]) => (statusKey !== 'DB_URL' || file.get(fileKey)) && file.get(fileKey) !== status.get(statusKey))
     .map(([fileKey]) => fileKey);
 }
 
@@ -66,6 +67,7 @@ export function renderEnvFile(statusOutput: string, { pglite }: { pglite: boolea
   return [
     '# 由 npm run db:env 產生；含 secret key，不可提交。',
     pglite ? 'PGLITE_DIR=.data/pglite' : `DATABASE_URL=${get('DB_URL')}`,
+    ...(pglite && get('DB_URL') ? [`PUSH_AUTH_DATABASE_URL=${get('DB_URL')}`] : []),
     `SUPABASE_URL=${get('API_URL')}`,
     `SUPABASE_PUBLISHABLE_KEY=${get('PUBLISHABLE_KEY')}`,
     `SUPABASE_SECRET_KEY=${get('SECRET_KEY')}`,

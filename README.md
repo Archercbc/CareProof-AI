@@ -52,11 +52,23 @@ npm run dev
 | `npm run db:start`、`npm run db:stop` | 啟動、停止本機 Supabase。 |
 | `npm run db:env` | 產生 `.env.local`（權限 600，不進版控）。已存在時不覆寫；和目前的本機 Supabase 不一致會報錯，加 `-- --force` 才重新產生。`-- --pglite` 改用 PGlite。 |
 | `npm run db:migrate` | 套用 `supabase/migrations/` 尚未套用的 migration。 |
+| `npm run push:setup` | 產生本機 Web Push 金鑰，已存在的 `.env.push.local` 會保留。 |
 | `npm run db:seed` | 灌入種子並建立展示帳號。可重跑，不改已有的資料。對非本機的 Supabase 預設拒絕，要設 `SEED_ALLOW_REMOTE=1` 與自訂的 `SEED_PASSWORD`（至少 12 字，不能是展示密碼）。 |
 | `npm run db:reset` | 重設資料庫並重新灌種子。只給本機用：`DATABASE_URL` 不是本機 Supabase 的資料庫就拒絕，`SUPABASE_URL` 也必須是本機；PGlite 只刪 `.data/` 底下的目錄。 |
 | `npm run db:check` | 驗證五個展示身份都能登入，且 `profiles` 與 Auth 帳號對得上。 |
 
 `db:reset` 會重灌整個資料庫，和介面上長輩的「重設」不同：後者只把個案內容還原，不動帳號與資料庫結構。
+
+## 長輩的每日提醒與聊天
+
+長輩登入後，在「我的提醒」新增、修改或移除時間。提醒每天按台灣時間重複，示範值為 10:00 喝水、16:00 運動。吃藥時間預設留空，請本人依藥袋或醫囑設定。「我知道了」只關閉提醒，不會記為已服藥或完成運動。照護小幫手用規則陪長輩聊天，點「我的提醒」可查詢本人的時程。
+
+1. 已有資料庫的環境執行 `npm run db:migrate`，再執行一次 `npm run push:setup` 並重啟服務。請保留同一組金鑰。執行 `db:reset` 會清掉時間和裝置訂閱。沒有推播金鑰時仍可用「預覽提醒」及站內提醒。
+2. 手機測試需用 HTTPS 連到網站。建置時的 `VITE_SUPABASE_URL` 也要指向手機能連線的 HTTPS 登入服務，後端的 `SUPABASE_URL` 需與權杖簽發者的網址一致。反向代理須保留網站的 Host。不要公開本機 Supabase 管理介面或資料庫。
+3. 讓 Next.js 的 Node.js 程序持續運行。排程每 30 秒檢查一次，伺服器停機期間錯過的時間不會補發。推播服務、網路和手機設定都可能影響送達，請勿依賴此功能作為唯一的用藥或緊急通知。
+4. 用本人裝置開啟「我的提醒」→「開啟手機通知」，同意權限後按「傳送測試通知」。[iPhone 與 iPad 的 Web Push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) 需 16.4 以上版本，先用 Safari 加入主畫面，再從圖示開啟。可把喝水時間設在幾分鐘後，關閉網頁，收到通知後點回「我的提醒」。登出後訂閱會保留，共用或轉交裝置前請先在該裝置「關閉手機通知」。
+
+每個帳號最多啟用 5 台裝置，所有裝置合計每 30 秒可傳送一次測試通知。升級前已啟用推播的裝置須重新開啟，原有提醒時間會保留。帳號換綁或角色改變時會解除裝置綁定。排程每批最多同時傳送 5 筆，送出前會確認帳號仍有效，無法查核時暫停傳送。停權、刪帳或以同一識別碼重建的帳號無法沿用舊訂閱。已交給推播服務的通知無法撤回。
 
 ## 環境變數
 
@@ -71,6 +83,8 @@ npm run dev
 | `SUPABASE_SECRET_KEY` | 管理金鑰，只有 seed 腳本用來建立展示帳號，後端不讀。由 `npm run db:env` 自動產生，不可提交或外流。 |
 | `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` | 前端用，與上面的 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY` 相同，建置時打包進前端。 |
 | `CAREPROOF_DEMO_SWITCH` | 設成 `off` 關掉展示模式的切換角色；其他值或不設為開啟。 |
+| `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT` | 手機推播選用。正式環境用伺服器祕密管理服務保存金鑰，聯絡資訊填維運者的 HTTPS 網址或 mailto 信箱。私鑰不可放入前端。 |
+| `PUSH_AUTH_DATABASE_URL` | 推播預設透過 `DATABASE_URL` 查詢 Supabase Auth。若個案庫與 Auth 分開，請另設此後端連線，僅需讀取 `auth.users` 的 `id`、`created_at`、`deleted_at`、`banned_until`。本機 PGlite 模式可用 `npm run db:env -- --pglite` 產生新檔。既有環境可在 `.env.local` 手動補上這個變數。 |
 | `SEED_PASSWORD` | seed 建立展示帳號用的密碼。本機不設時用下表的展示密碼。 |
 | `SEED_ALLOW_REMOTE` | `SUPABASE_URL` 或 `DATABASE_URL` 不是本機時，設成 `1` 才允許執行 seed。 |
 
@@ -118,11 +132,11 @@ npm run lint
 npm run build
 ```
 
-內建紀錄為合成資料。照護小幫手以規則讀取已授權的事實，通知留在站內，版本以本機基準比對。登入與照護狀態存在 PostgreSQL 或 PGlite，重啟後保留，要回到初始條件請執行 `npm run db:reset`。部署前需要另行完成設備串接、通知送達與外部存證驗證，並處理下列限制。更多設計見 [架構與 UI/UX 設計](docs/design.md)。
+內建紀錄為合成資料。照護小幫手以規則讀取已授權的事實，主動求助保留在站內，長輩可選擇用手機接收每日提醒。版本以本機基準比對。登入與照護狀態存在 PostgreSQL 或 PGlite，重啟後保留，要回到初始條件請執行 `npm run db:reset`。部署前需要另行完成設備串接、通知送達與外部存證驗證，並處理下列限制。更多設計見 [架構與 UI/UX 設計](docs/design.md)。
 
 - 立即失效的代價：每個 API 請求多一次到 Supabase Auth 的往返；大量請求觸發 Supabase 限速時，後端會回 503。
 - 遠端部署前要設 `CAREPROOF_DEMO_SWITCH=off`，否則切換角色會把人登出。登入頁的「查詢帳號名稱」仍會顯示。
-- 後端逐案檢查授權，資料庫尚未啟用 RLS。示範環境有四位長輩，只有王奶奶有本人登入帳號，可操作邀請與撤回。
+- 後端逐案檢查授權，既有個案資料表尚未啟用 RLS。示範環境有四位長輩，只有王奶奶有本人登入帳號，可操作邀請與撤回及管理提醒。提醒與手機訂閱放在未對外開放的 `careproof_notify`，該結構內的資料表已啟用 RLS。
 - 開發模式下改 `server/` 的程式會熱重載，但改 `server/db/db.ts` 或資料庫相關的環境變數要重啟 `npm run dev`。
 - 後端改用 Next.js 之後，HTTP 行為和先前的版本有差異：GET、POST 以外的方法回 405；`HEAD` 回 404；路徑大小寫嚴格；結尾斜線會被 308 轉走；不解壓 gzip 的請求內文。
 

@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { Account, AuthSession, ShareDays } from '../shared/access.js';
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
+import { reminderCopy } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
 import type { Authenticator } from './auth.js';
 import type { Db } from './db/db.js';
 import { addReview, listReviews } from './db/review-store.js';
 import { createDemo, DemoError, type Guard } from './demo.js';
+import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
+import { readPushUsers } from './push-auth.js';
+import { hasPhone, readReminders, saveReminders, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
 import { chatReply, project } from './workspace.js';
 
 const actionRoles = {
@@ -214,9 +218,11 @@ function rejectForeignOrigin(request: Request) {
 
 type Handler = (context: { request: Request; body: unknown }) => unknown;
 
-export async function createApp({ db, authenticator, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
+export async function createApp({ db, authenticator, push, pushAuthDb = db, now = Date.now, demoSwitch = process.env.CAREPROOF_DEMO_SWITCH !== 'off' }: {
   db: Db;
   authenticator: Authenticator;
+  push?: PhonePush;
+  pushAuthDb?: Db;
   now?: () => number;
   demoSwitch?: boolean;
 }) {
@@ -228,7 +234,7 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
   const defaultAccess = await createAccess(db, now, defaultCaseId);
 
   // 沒有 token、token 無效、或 token 對不到 profiles 的人都是 null；驗證服務連不上無法判斷，回 503，不放行
-  async function findAccount(request: Request) {
+  async function findIdentity(request: Request) {
     const token = bearerToken(request);
     if (!token) return null;
     const verified = await authenticator.verify(token).catch((error: unknown) => {
@@ -237,13 +243,19 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
       console.error('[auth] 登入驗證服務失敗：' + (error instanceof Error ? error.name : typeof error) + code);
       throw new DemoError(503, '登入驗證服務暫時無法使用，請稍後再試。');
     });
-    return verified ? defaultAccess.accountForAuthUser(verified.userId) : null;
+    if (!verified) return null;
+    const account = await defaultAccess.accountForAuthUser(verified.userId);
+    return account ? { account, authUserId: verified.userId.toLowerCase() } : null;
+  }
+
+  async function requireIdentity(request: Request) {
+    const identity = await findIdentity(request);
+    if (!identity) throw new DemoError(401, '請先登入。');
+    return identity;
   }
 
   async function requireAccount(request: Request) {
-    const account = await findAccount(request);
-    if (!account) throw new DemoError(401, '請先登入。');
-    return account;
+    return (await requireIdentity(request)).account;
   }
 
   async function caseAccess(request: Request, account: Account) {
@@ -269,9 +281,10 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
   }
 
   async function requireCase(request: Request) {
-    const context = await caseAccess(request, await requireAccount(request));
+    const { account, authUserId } = await requireIdentity(request);
+    const context = await caseAccess(request, account);
     const demo = context.caseId === defaultCaseId ? defaultDemo : await createDemo({ db, now, caseId: context.caseId });
-    return { ...context, demo };
+    return { ...context, demo, authUserId };
   }
 
   // 未選個案時也能查看自己的舊授權及接受邀請；指定個案時必須已有該案授權。
@@ -298,9 +311,53 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
 
   route('GET', '/health', () => ({ status: 'ok' }));
   route('GET', '/auth/session', async ({ request }) => {
-    return { account: await findAccount(request) } satisfies AuthSession;
+    return { account: (await findIdentity(request))?.account ?? null } satisfies AuthSession;
   });
   route('GET', '/auth/demo-switch', () => ({ enabled: demoSwitch }));
+  async function reminderOwner(request: Request) {
+    const { account, authUserId } = await requireIdentity(request);
+    if (account.role !== 'elder' || !defaultAccess.isOwner(account)) throw new DemoError(403, '只有長輩本人可以管理提醒。');
+    return { id: account.id, authUserId };
+  }
+
+  const pushUnavailable = () => new DemoError(503, '尚未設定手機推播，仍可使用站內提醒。');
+  route('GET', '/reminders', async ({ request }) => {
+    const owner = await reminderOwner(request);
+    // 每次載入都重新確認推播資格，Auth 分庫短暫連不上時仍提供站內提醒。
+    const users = push && await readPushUsers(pushAuthDb, [owner.authUserId]).catch(() => null);
+    return {
+      reminders: await readReminders(db, owner),
+      publicKey: push && users?.has(owner.authUserId) ? push.publicKey : null,
+    };
+  });
+  route('POST', '/reminders', async ({ request, body }) => {
+    const owner = await reminderOwner(request);
+    const input = readObject(body);
+    const reminders = parseReminders(input.reminders);
+    await saveReminders(db, owner, reminders, parseReminders(input.previous));
+    return { reminders };
+  });
+  route('POST', '/reminders/subscribe', async ({ request, body }) => {
+    const owner = await reminderOwner(request);
+    if (!push) throw pushUnavailable();
+    await subscribePhone(db, owner, phoneSubscription(readObject(body).subscription), pushAuthDb);
+    return { subscribed: true };
+  });
+  route('POST', '/reminders/status', async ({ request, body }) => {
+    const owner = await reminderOwner(request);
+    return { subscribed: await hasPhone(db, owner, phoneSubscription(readObject(body).subscription), pushAuthDb) };
+  });
+  route('POST', '/reminders/unsubscribe', async ({ request, body }) => {
+    const owner = await reminderOwner(request);
+    await unsubscribePhone(db, owner, phoneEndpoint(readObject(body).endpoint));
+    return { subscribed: false };
+  });
+  route('POST', '/reminders/test', async ({ request, body }) => {
+    const owner = await reminderOwner(request);
+    if (!push) throw pushUnavailable();
+    await testPhone(db, owner, phoneEndpoint(readObject(body).endpoint), push.send, now(), pushAuthDb);
+    return { sent: true };
+  });
   route('GET', '/cases', async ({ request }) => ({
     cases: await defaultAccess.authorizedCases(await requireAccount(request)),
   }));
@@ -396,12 +453,18 @@ export async function createApp({ db, authenticator, now = Date.now, demoSwitch 
     return project(snapshot, owner, link, reviews);
   });
   route('POST', '/chat', async ({ request, body }) => {
-    const { account, owner, link, demo, caseId } = await requireCase(request);
+    const { account, authUserId, owner, link, demo, caseId } = await requireCase(request);
     if (account.role !== 'elder' && account.role !== 'family') {
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }
     const message = readText(readObject(body).message, 240, '請輸入 1 至 240 字的訊息。');
-    return chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
+    const result = chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
+    if (owner && account.role === 'elder' && result.intent === 'reminders') {
+      const reminders = await readReminders(db, { id: account.id, authUserId });
+      const times = reminders.map(({ time, kind }) => time + ' ' + reminderCopy[kind].label).join('、');
+      result.reply = (times ? '每天的提醒有 ' + times + '。' : '目前尚未設定提醒。') + result.reply;
+    }
+    return result;
   });
 
   const notFound = () => json(failure('找不到這個 API。'), 404);
