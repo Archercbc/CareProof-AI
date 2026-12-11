@@ -3,10 +3,14 @@ import test from 'node:test';
 import type { DirectoryAccount, Link } from '../../shared/access.js';
 import { demoProfiles } from '../access.js';
 import { initialState } from '../demo.js';
-import { insertInvite, insertLink, listInvites, listLinks, seedAccess, setLinkRevoked, type StoredInvite } from './access-store.js';
+import {
+  insertInvite, insertLink, listInvites, listLinks, seedAccess, setLinkNotifications, setLinkRevoked, setLinkScopes,
+  type StoredInvite,
+} from './access-store.js';
 import { ensureCase } from './cases.js';
 import type { Db } from './db.js';
 import { seedDemo } from './demo-store.js';
+import { migrate } from './migrate.js';
 import { seedProfiles } from './profile-store.js';
 import { addReview, listReviews } from './review-store.js';
 import { openTestDb } from './testing.js';
@@ -61,6 +65,36 @@ test('insertLink 排在最前面，setLinkRevoked 只改那一列', async (t) =>
   const links = await listLinks(db, caseId, resolve);
   assert.deepEqual(links.map(({ id, revokedAt }) => [id, revokedAt]), [['b', '2026-12-10T00:00:00.000Z'], ['a', null]]);
   assert.deepEqual(links[0].scopes, ['exercise-summary']);
+});
+
+test('換綁使連結識別碼失效後，舊識別碼的更新不能回報成功', async (t) => {
+  const db = await seeded(t);
+  const old = link('a', 'family');
+  await seedAccess(db, caseId, createdAt, () => [old]);
+  await db.exec("update profiles set role = 'care' where id = 'family'");
+  assert.equal(await setLinkRevoked(db, caseId, old.id, createdAt), false);
+  assert.equal(await setLinkNotifications(db, caseId, old.id, true), false);
+  assert.equal(await setLinkScopes(db, caseId, old), false);
+});
+
+test('提醒授權升級只清除舊的提醒範圍，照護邀請表不開放給 Data API', async (t) => {
+  const db = await seeded(t);
+  await seedAccess(db, caseId, createdAt, () => [link('a', 'family')]);
+  await db.exec(`update access_links set scopes = array_append(scopes, 'reminder-manage');
+    update profiles set scopes = array_append(scopes, 'reminder-manage') where id = 'family';
+    alter table access_invitations disable row level security;
+    delete from supabase_migrations.schema_migrations where version = '20261211030000'`);
+  await migrate(db);
+  const [current] = await listLinks(db, caseId, resolve);
+  assert.deepEqual(current.scopes, ['exercise-summary']);
+  const [profile] = await db.query("select scopes from profiles where id = 'family'");
+  assert.deepEqual(profile.scopes, ['exercise-summary', 'care-status']);
+  const [table] = await db.query(`select relrowsecurity, (select count(*) from pg_policy where polrelid = pg_class.oid) as policies
+    from pg_class where oid = 'public.access_invitations'::regclass`);
+  assert.deepEqual(table, { relrowsecurity: true, policies: 0 });
+  await db.exec("update access_links set scopes = array_append(scopes, 'reminder-manage')");
+  assert.deepEqual(await migrate(db), []);
+  assert.deepEqual((await listLinks(db, caseId, resolve))[0].scopes, ['exercise-summary', 'reminder-manage']);
 });
 
 test('唯一鍵與檢查：access_invitations', async (t) => {

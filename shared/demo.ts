@@ -90,6 +90,7 @@ export type Baseline = {
 
 // 醫療團隊確認後的運動安排（虛構），平台只呈現與比對，不開立或調整
 export type ExercisePlan = {
+  startDate: string;
   weeklySessions: number;
   minutesPerSession: number;
   metsLow: number;
@@ -175,6 +176,9 @@ export type Version = {
 export type DemoSnapshot = {
   person: { name: string; age: number; id: string; heightCm: number; condition: string };
   scenarioSessionId: string;
+  // 家屬週報使用最後納入報表的運動日期，與最後選取的場次分開。
+  familyReportThrough: string;
+  familyCanViewCareStatus?: boolean;
   // 版本查驗固定比對的場次。和 scenarioSessionId 分開，避免新登錄場次蓋掉版本所屬場次。
   versionSessionId: string;
   followUpSessionId: string;

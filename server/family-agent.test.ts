@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AuthorizedSnapshot, Link } from '../shared/access.js';
 import { answerFamilyQuestion, familyAgentReport } from '../shared/familyAgent.js';
+import { familyReports } from '../web/familyReports.js';
 import { demoProfiles } from './access.js';
 import { initialState, snapshot } from './demo.js';
 import { project } from './workspace.js';
@@ -41,6 +42,16 @@ test('本週摘要分開計算有運動、達到目標和提早停止', () => {
   assert.equal(previous.sessions, 5);
   assert.equal(previous.completed, 2);
   assert.equal(previous.stopped, 0);
+});
+
+test('週報與 Agent 使用同一個授權截止日，不提前計入截止日後的場次', () => {
+  const cutoff = { ...view, familyReportThrough: '2026-11-18' };
+  const [week] = familyReports(cutoff);
+  assert.deepEqual([week.count, week.minutes, week.completed, week.stopped], [3, 44, 2, 1]);
+  const answer = answerFamilyQuestion('本週提早停止幾次？', cutoff);
+  assert.match(answer.reply, /運動 3 次.*共 44 分鐘.*達到場次目標 2 次，提早停止 1 次/);
+  assert.ok(!answer.sources.includes('TSX-013'));
+  assert.match(answerFamilyQuestion('11/19', cutoff).reply, /沒有奶奶的運動紀錄/);
 });
 
 test('問上週不會跳過沒有場次的一週，今天的停止不挪用舊事件', () => {

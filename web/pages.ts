@@ -3,7 +3,7 @@ import type { IconName } from './icon';
 
 export type PageId =
   | 'elder-today' | 'elder-history' | 'elder-body' | 'elder-reminders'
-  | 'family-overview' | 'family-weekly'
+  | 'family-overview' | 'family-weekly' | 'family-reminders'
   | 'care-queue' | 'care-safety' | 'care-service'
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
   | 'medical-clinical' | 'medical-ledger'
@@ -24,7 +24,8 @@ export const rolePages: Record<Role, PageEntry[]> = {
   family: [
     { id: 'family-agent', label: '家屬 Agent', icon: 'agent', title: '家屬 Agent', lead: '查看最近需要關心的事情、照護進度，或詢問運動紀錄。' },
     { id: 'family-overview', label: '家人近況', icon: 'family', title: '家人近況', lead: '最近是否持續運動、有沒有需要注意的事。' },
-    { id: 'family-weekly', label: '本週報告', icon: 'file', title: '本週報告', lead: '一週的運動與照護整理，像一封家書。' },
+    { id: 'family-weekly', label: '本週報告', icon: 'file', title: '本週報告', lead: '查看家屬協作 Agent 整理的運動趨勢、歷週紀錄與資料說明。' },
+    { id: 'family-reminders', label: '協助提醒', icon: 'clock', title: '協助提醒', lead: '協助長輩設定每天的喝水、運動和吃藥時間。' },
   ],
   care: [
     { id: 'care-agent', label: '居服 Agent', icon: 'agent', title: '居服 Agent', lead: '把這次停止整理成下次回訪要確認的事。' },

@@ -9,8 +9,9 @@ export const equipmentInfo: Record<Equipment, { label: string; icon: IconName; c
   strength: { label: '數位重訓', icon: 'dumbbell', color: '#5b6f8f' },
 };
 
-export function latestFirst<T extends Pick<DatedSession, 'date'>>(sessions: readonly T[]) {
-  return [...sessions].sort((left, right) => right.date.localeCompare(left.date));
+export function latestFirst<T extends { date: string; time?: string }>(sessions: readonly T[]) {
+  return [...sessions].sort((left, right) => right.date.localeCompare(left.date)
+    || (right.time ?? '').localeCompare(left.time ?? ''));
 }
 
 export function recordedPercent(session: Pick<DatedSession, 'durationMinutes' | 'missingMinutes'>) {
@@ -52,6 +53,22 @@ export function weekday(date: string) {
 export function weekStart(date: string) {
   const day = new Date(`${date}T00:00:00Z`).getUTCDay();
   return shiftDate(date, -((day + 6) % 7));
+}
+
+// 本期按連續日曆週計算，從計畫起日算到最新一場，包含沒有紀錄的週。
+export function planSummary(sessions: readonly Session[], plan: ExercisePlan | null) {
+  const current = plan ? sessions.filter(({ date }) => date >= plan.startDate) : [];
+  const end = current.reduce((latest, { date }) => date > latest ? date : latest, '');
+  const weeks = plan && end
+    ? 1 + (Date.parse(weekStart(end)) - Date.parse(weekStart(plan.startDate))) / (7 * 86400000)
+    : 0;
+  const targetSessions = weeks * (plan?.weeklySessions ?? 0);
+  const percent = targetSessions ? Math.round(100 * current.length / targetSessions) : null;
+  // 人工單點和設備逐分鐘紀錄都可確認超限讀值，不能從單點推算持續時間。
+  const counts = plan ? current.map(({ samples }) =>
+    samples.filter(({ bpm }) => bpm !== null && bpm > plan.bpmCeiling).length) : [];
+  const overCeiling = { readings: counts.reduce((sum, count) => sum + count, 0), sessions: counts.filter(Boolean).length };
+  return { sessions: current, end, weeks, targetSessions, percent, overCeiling };
 }
 
 // 本週遵從度：已完成場次、分鐘與醫療團隊安排相比
@@ -111,10 +128,6 @@ export function zoneMinutes(session: Session, plan: ExercisePlan | null): Zones 
     else zones.target += 1;
   }
   return zones;
-}
-
-export function minutesOverCeiling(session: Session, ceiling: number) {
-  return session.samples.filter(({ bpm }) => bpm !== null && bpm > ceiling).length;
 }
 
 export type QualityFilter = 'all' | 'complete' | 'gap';

@@ -14,9 +14,10 @@ test('家屬：近況、週報和 Agent 顯示相同運動統計', async ({ page
 
   await nav.getByRole('button', { name: '本週報告' }).click();
   await expect(main.getByRole('heading', { name: '王奶奶這一週' })).toBeVisible();
-  const weekly = main.getByText(/這週王奶奶運動/);
-  await expect(weekly).toContainText(/4 次.*共 64 分鐘/);
-  await expect(weekly).toContainText('達到場次目標 3 次，提早停止 1 次');
+  const weekly = main.locator('.family-report__facts');
+  await expect(weekly).toContainText('4 次');
+  await expect(weekly).toContainText('64 分鐘');
+  await expect(main.getByText(/達到場次目標 3 次，提早停止 1 次/)).toBeVisible();
 
   await nav.getByRole('button', { name: '家屬 Agent' }).click();
   await expect(main.getByRole('heading', { name: '先看需要留意的事' })).toBeVisible();

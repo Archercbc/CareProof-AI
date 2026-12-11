@@ -159,11 +159,13 @@ export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
   const comparable = equipment !== 'all';
   const gapCount = pool.filter((item) => item.missingMinutes > 0).length;
   const weeks = [...new Set(ordered.map((item) => weekStart(item.date)))];
+  const planStart = snapshot.plan?.startDate;
   const weekly = weeks.map((start) => {
     const end = ordered.filter((item) => weekStart(item.date) === start).at(-1)!.date;
     const summary = weekSummary(ordered, snapshot.plan, end);
     const dose = summary.sessions.reduce((sum, item) => sum + item.avgMets * item.durationMinutes, 0);
-    return { ...summary, dose: Math.round(dose) };
+    const beforePlan = planStart && summary.sessions.some((item) => item.date < planStart);
+    return { ...summary, beforePlan, dose: Math.round(dose) };
   });
   const targetDose = (snapshot.plan?.weeklySessions ?? 4) * (snapshot.plan?.minutesPerSession ?? 20) * (snapshot.plan?.metsLow ?? 2.5);
   const maxDose = Math.max(targetDose, ...weekly.map((week) => week.dose));
@@ -200,11 +202,11 @@ export function CoachTrends({ snapshot }: { snapshot: DemoSnapshot }) {
             <div key={week.start} className="dose-chart__col">
               <span className="dose-chart__value"><CountUp value={week.dose} /></span>
               <span className="dose-chart__track">
-                <span className="dose-chart__target" style={{ bottom: `${100 * targetDose / maxDose}%` }} />
+                {snapshot.plan && !week.beforePlan && <span className="dose-chart__target" style={{ bottom: `${100 * targetDose / maxDose}%` }} />}
                 <i style={{ height: `${100 * week.dose / maxDose}%` }} />
               </span>
               <strong>{compactDate(week.start)} 週</strong>
-              <small>{week.count} / {week.targetSessions} 次・{week.minutes} 分</small>
+              <small>{week.beforePlan && '含計畫前紀錄・'}{week.count}{snapshot.plan && !week.beforePlan && ` / ${week.targetSessions}`} 次・{week.minutes} 分</small>
             </div>
           ))}
         </div>

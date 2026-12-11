@@ -14,11 +14,9 @@ blockchain/artifacts/
 blockchain/cache/
 blockchain/typechain-types/
 
-# jocow
-.jocow/runs/
-.jocow/state/
+# 本機的開發流程產物
+.jocow/
 .claude/settings.local.json
 .metrics/
 target/coverage/
-.jocow/githooks/
 .data/

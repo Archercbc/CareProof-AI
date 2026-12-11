@@ -25,11 +25,19 @@ function EventCard({ note, waiting = false }: { note: FamilyNotification; waitin
 export function FamilyAgentPage({ snapshot }: { snapshot: AuthorizedSnapshot }) {
   const report = useMemo(() => familyAgentReport(snapshot), [snapshot]);
   const call = /(奶奶|爺爺|伯伯|阿姨)$/.exec(snapshot.person.name)?.[1] ?? snapshot.person.name;
+  const hasExercise = report.input.sessionCount > 0;
+  const hasCareStatus = snapshot.familyCanViewCareStatus === true;
   const quickQuestions = [
-    `${call}最近一次為什麼停下來？`,
-    '上週有沒有類似的情況？',
-    '本週運動了幾次？',
+    ...(hasExercise ? [
+      `${call}最近一次為什麼停下來？`,
+      '上週有沒有類似的情況？',
+      '本週運動了幾次？',
+    ] : []),
+    ...(hasCareStatus ? ['照護人員接手了嗎？'] : []),
   ];
+  const topic = hasExercise
+    ? hasCareStatus ? '可以問運動、事件和照護進度，也可以直接輸入日期。' : '可以問運動和事件，也可以直接輸入日期。'
+    : hasCareStatus ? '可以問照護人員有沒有接手，或是否已回訪。' : '可以了解目前已分享的事件。';
   const [draft, setDraft] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
   const { notifications, recentSummary } = report;
@@ -59,14 +67,14 @@ export function FamilyAgentPage({ snapshot }: { snapshot: AuthorizedSnapshot }) 
         <section className="card">
           <CardTitle title="先看需要留意的事" detail={recentSummary.to ? `運動紀錄截至 ${displayTime(recentSummary.to)}` : undefined} icon="help" />
           {focus ? <EventCard note={focus} waiting={pendingHelp && focus.id === 'FN-help'} /> : <p className="status-message">目前沒有可顯示的事件紀錄。</p>}
-          {!pendingHelp && <div className="family-agent__care">
+          {hasCareStatus && !pendingHelp && <div className="family-agent__care">
             <h3>照護進度</h3>
             <p>{recentSummary.careProgress ? `${recentSummary.careProgress}。` : nextCare}</p>
           </div>}
         </section>
 
         <section className="card">
-          <CardTitle title="問家人的近況" detail="可以問運動、事件和照護進度，也可以直接輸入日期。" icon="chat" />
+          <CardTitle title="問家人的近況" detail={topic} icon="chat" />
           <ol className="family-agent__chat" aria-live="polite" aria-label="對話">
             {turns.map((turn) => (
               <li key={turn.id}>
@@ -88,7 +96,7 @@ export function FamilyAgentPage({ snapshot }: { snapshot: AuthorizedSnapshot }) 
           </div>
           <form className="family-agent__form" onSubmit={submit}>
             <label className="field">
-              <input aria-label="想問的事" maxLength={250} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="例如 11/18 發生什麼事" />
+              <input aria-label="想問的事" maxLength={250} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={hasExercise ? '例如 11/18 發生什麼事' : '輸入你的問題'} />
             </label>
             <button type="submit" className="button button--primary" disabled={!draft.trim()}>送出</button>
           </form>

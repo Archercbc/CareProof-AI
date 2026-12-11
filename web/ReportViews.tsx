@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { Baseline, DemoSnapshot, Session } from '../shared/demo.js';
 import { familyWeeks } from '../shared/familyAgent.js';
 import { MetricLanes, WeekBars, ZoneBar } from './charts';
+import { familyReports } from './familyReports';
+import './family-reports.css';
 import { Icon, type IconName } from './icon';
 import {
   compactDate, equipmentInfo, kcal, latestFirst, metsPlain, weekday, weeklyActivity, weekSummary, zoneMinutes,
@@ -335,24 +337,46 @@ export function ElderBody({ snapshot }: { snapshot: DemoSnapshot }) {
   );
 }
 
-export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }: {
+export function FamilyOverview({ snapshot, notifications, onOpenTeam }: {
   snapshot: DemoSnapshot;
-  session?: Session;
-  notifications: boolean;
+  notifications?: boolean;
   onOpenTeam: () => void;
 }) {
   const { current: week, latest } = familyWeeks(snapshot);
-  if (!week || !latest) return (
-    <section className="card"><CardTitle title="目前沒有運動紀錄" icon="family" /><p className="status-message">有新的運動紀錄後，會在這裡更新。</p></section>
+  const { familyCanViewCareStatus, task, help } = snapshot;
+  const careCard = (
+    <section className="card">
+      <div className="section-header">
+        <CardTitle title={familyCanViewCareStatus ? '照護進度' : '求助通知'} icon="care" />
+        {familyCanViewCareStatus && task && <Badge tone={task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[task.status]}</Badge>}
+      </div>
+      {familyCanViewCareStatus && <p className="status-message">{task || latest?.gap
+        ? progressSentence(task, Boolean(latest?.gap)) : '目前沒有待確認的配戴回報。'}</p>}
+      <div className="family-help">
+        <Icon name="help" size={18} />
+        <span>{help ? help.status === 'accepted' ? '求助已有照護人員接手。' : '求助通知已送出，等待照護人員接手。'
+          : notifications === undefined ? '暫時無法確認求助通知設定。'
+          : notifications ? '目前沒有求助。' : '你目前未開啟求助通知。'}</span>
+        {!help && notifications === false && <button type="button" className="text-button" onClick={onOpenTeam}>開啟通知<Icon name="arrow" size={16} /></button>}
+      </div>
+    </section>
   );
-  const focus = snapshot.sessions.find((item) => item.id === snapshot.versionSessionId) ?? session ?? latest;
-  const days = weeklyActivity(snapshot.sessions, latest.date);
+  if (!week || !latest) return (
+    <div className="dashboard-stack">
+      <header className="suite-heading"><h1>{snapshot.person.name}的近況</h1></header>
+      {careCard}
+    </div>
+  );
+  const sessions = latestFirst(upTo(snapshot.sessions, week.through));
+  const days = weeklyActivity(sessions, week.through);
   const percent = week.planned ? Math.min(100, Math.round(100 * week.completed / week.planned)) : null;
+  const ids = new Set(sessions.map(({ id }) => id));
+  const alerts = snapshot.alerts.filter(({ time, sessionId }) => ids.has(sessionId) && time.slice(0, 10) <= week.through);
+  const focus = sessions.find(({ id }) => id === snapshot.versionSessionId);
   const attention = [
-    ...snapshot.alerts.map((alert) => ({ id: alert.id, tone: alert.level === 'stop' ? 'red' : 'amber', title: `${compactDate(alert.time.slice(0, 10))} ${alert.title}`, text: alert.resolution })),
-    ...(focus.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(focus.date)} ${gapPhrase(focus)}`, text: '缺測原因待確認。' }] : []),
-    // 已有對應提醒就不重複列出
-    ...(focus.stopReason === 'fatigue' && !snapshot.alerts.some((alert) => alert.sessionId === focus.id)
+    ...alerts.map((alert) => ({ id: alert.id, tone: alert.level === 'stop' ? 'red' : 'amber', title: `${compactDate(alert.time.slice(0, 10))} ${alert.title}`, text: alert.resolution })),
+    ...(latest.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(latest.date)} ${latest.id} ${gapPhrase(latest)}`, text: '缺測的原因仍待確認。' }] : []),
+    ...(focus?.stopReason === 'fatigue' && !alerts.some(({ sessionId }) => sessionId === focus.id)
       ? [{ id: 'fatigue', tone: 'amber', title: `${compactDate(focus.date)} ${stopPhrase(focus)}`, text: '長輩自述疲累，已停下來休息。' }] : []),
   ];
 
@@ -376,7 +400,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
 
       <div className="dashboard-grid dashboard-grid--daily">
         <section className="card">
-          <CardTitle title="需要留意的事" detail="依運動紀錄顯示事件" icon="alert" />
+          <CardTitle title="需要留意的事" detail={familyCanViewCareStatus ? '缺測和照護進度分開看' : undefined} icon="alert" />
           {attention.length ? (
             <ul className="attention-list">
               {attention.map((item) => (
@@ -388,32 +412,19 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
           ) : <p className="status-message">目前沒有需要留意的事。</p>}
         </section>
 
-        <section className="card">
-          <div className="section-header">
-            <CardTitle title="照護進度" icon="care" />
-            {snapshot.task && <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>}
-          </div>
-          <p className="status-message">{snapshot.task ? careProgress(snapshot.task, focus) : '目前沒有進行中的照護待辦。'}</p>
-          <div className="family-help">
-            <Icon name="help" size={18} />
-            <span>{!notifications ? '你目前未開啟求助通知。' : snapshot.help
-              ? snapshot.help.status === 'accepted' ? '求助已有照護人員接手。' : '求助通知已送出，等待照護人員接手。'
-              : '目前沒有求助。'}</span>
-            {!notifications && <button type="button" className="text-button" onClick={onOpenTeam}>開啟通知<Icon name="arrow" size={16} /></button>}
-          </div>
-        </section>
+        {careCard}
 
         <section className="card">
           <div className="section-header">
             <CardTitle title="最近七天" detail="每天的運動分鐘，虛線為每次目標" icon="calendar" />
             <Badge tone="teal">{days.reduce((sum, day) => sum + day.count, 0)} 場</Badge>
           </div>
-          <WeekBars days={days} targetMinutes={snapshot.plan?.minutesPerSession ?? latest.targetMinutes} />
+          <WeekBars days={days} targetMinutes={snapshot.plan?.minutesPerSession ?? 20} />
         </section>
 
         <section className="card">
           <CardTitle title="最近的運動" icon="clock" />
-          <ul className="session-list">{latestFirst(snapshot.sessions).slice(0, 5).map((item) => <SessionLine key={item.id} session={item} />)}</ul>
+          <ul className="session-list">{sessions.slice(0, 5).map((item) => <SessionLine key={item.id} session={item} />)}</ul>
         </section>
       </div>
     </div>
@@ -421,53 +432,132 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
 }
 
 export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
-  const { current: week, previous } = familyWeeks(snapshot);
-  if (!week) return <section className="card"><CardTitle title="目前沒有運動週報" icon="file" /><p className="status-message">有這週的運動紀錄後，會在這裡整理。</p></section>;
-  const avgMets = week.records.reduce((sum, item) => sum + item.avgMets, 0) / week.sessions;
-  const gaps = week.records.filter((item) => item.missingMinutes > 0);
-  const stops = week.records.filter((item) => item.stoppedEarly);
-  const ids = new Set(week.records.map(({ id }) => id));
-  const alerts = snapshot.alerts.filter(({ sessionId }) => ids.has(sessionId));
-  const diff = week.minutes - (previous?.minutes ?? 0);
-  const name = snapshot.person.name;
+  const [selected, setSelected] = useState('');
+  const reports = familyReports(snapshot);
+  const current = reports[0];
+  if (!current) return <section className="card empty-state" role="status">目前沒有可整理成週報的運動紀錄。</section>;
+
+  const week = reports.find((item) => item.start === selected && item.count) ?? current;
+  const trend = reports.slice(0, 6).reverse();
+  const maximum = Math.max(...trend.map(({ minutes }) => minutes), 1);
+  const range = ({ start, end }: typeof week) =>
+    `${displayTime(start)} – ${start.slice(0, 4) === end.slice(0, 4) ? compactDate(end) : displayTime(end)}`;
+  const selectWeek = (start: string) => setSelected(start === current.start ? '' : start);
+  const plan = snapshot.plan;
+  const includesHistory = plan && week.sessions.some(({ date }) => date < plan.startDate);
+  const stopped = week.sessions.find(({ stoppedEarly }) => stoppedEarly);
+  const topic = stopped ?? week.sessions.find(({ missingMinutes }) => missingMinutes) ?? week.sessions[0];
+  const question = stopped ? '那天提早結束，後來休息得怎麼樣？'
+    : topic.missingMinutes ? '那天運動時，手環戴起來舒服嗎？'
+    : '那天練完感覺怎麼樣？有沒有特別喜歡的地方？';
 
   return (
-    <article className="letter card">
-      <header className="letter__head">
-        <div>
-          <p className="eyebrow">運動週報・{displayTime(week.weekStart)} – {displayTime(week.through)}（截至最新紀錄）</p>
-          <h2>{name}這一週</h2>
-        </div>
+    <article className="family-report">
+      <header className="family-report__tools">
+        <label><Icon name="calendar" size={18} />選擇週報
+          <select value={week.start} onChange={(event) => selectWeek(event.target.value)}>
+            {reports.filter(({ count }) => count).map((item) => (
+              <option key={item.start} value={item.start}>{range(item)}{item === current ? '（本週）' : ''}</option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="button button--outline" disabled={week === current} onClick={() => setSelected('')}>
+          <Icon name="reset" size={16} />回到本週
+        </button>
         <button type="button" className="button button--outline" onClick={() => window.print()}><Icon name="download" size={17} />列印 / 存成 PDF</button>
       </header>
-      <div className="letter__body">
-        <section>
-          <h3>運動情形</h3>
-          <p>這週{name}運動 <strong>{week.sessions} 次</strong>{week.planned !== null && `（安排 ${week.planned} 次）`}，共 <strong>{week.minutes} 分鐘</strong>。
-            達到場次目標 {week.completed} 次，提早停止 {week.stopped} 次。平均強度{metsPlain(avgMets)}。</p>
-          {previous && previous.sessions > 0 && <p>{diff === 0 ? '目前的運動分鐘和上週相同。' : `目前比上週整週${diff > 0 ? '多' : '少'} ${Math.abs(diff)} 分鐘。`}</p>}
-          <ul className="session-list">{latestFirst(week.records).map((item) => <SessionLine key={item.id} session={item} />)}</ul>
+
+      <div className="family-report__overview card">
+        <section className="family-report__summary" aria-live="polite" aria-atomic="true">
+          <p className="eyebrow">{week === current ? '本週' : '歷史'}運動週報</p>
+          <h2>{snapshot.person.name}這一週</h2>
+          <p className="family-report__dates">{range(week)}{week.partial && `（統計至週${weekday(week.end)}）`}</p>
+          <dl className="family-report__facts">
+            <div><dt>運動次數</dt><dd>{week.count} <small>次</small></dd></div>
+            <div><dt>累積時間</dt><dd>{week.minutes} <small>分鐘</small></dd></div>
+            <div><dt>運動次數進度</dt><dd>{week.percent === null ? '—' : `${week.percent}%`}</dd></div>
+          </dl>
+          <p className="family-report__change">
+            {!plan?.weeklySessions ? '未設定每週次數。' : includesHistory
+              ? `這週含本期計畫開始前的紀錄。運動次數進度按目前每週 ${plan.weeklySessions} 次回算，僅供比較。`
+              : `每週安排 ${plan.weeklySessions} 次。`}
+            {week.change === null ? '前一週同期沒有紀錄可比較。' : week.change === 0 ? '運動時間與前一週同期相同。'
+              : `比前一週同期${week.change > 0 ? '多' : '少'} ${Math.abs(week.change)} 分鐘。`}
+          </p>
         </section>
-        <section>
-          <h3>資料說明</h3>
-          <p>{gaps.length
-            ? `${gaps.map((item) => `${displayTime(item.date)} ${gapPhrase(item)}`).join('、')}。運動時間照常計算，空白處保留，缺測原因待確認。`
-            : '這週沒有標成心跳缺測的場次。'}</p>
-          {stops.length > 0 && <p>{stops.map((item) => `${displayTime(item.date)} ${item.id} ${stopPhrase(item)}`).join('、')}。未完成的分鐘照實記錄，不補成完成。</p>}
-        </section>
-        <section>
-          <h3>照護進度</h3>
-          {snapshot.task && ids.has(snapshot.versionSessionId) && <p>{progressSentence(snapshot.task, gaps.length > 0)}</p>}
-          {alerts.length > 0
-            ? <ul>{alerts.map((alert) => <li key={alert.id}>{alert.title}{alert.resolution && `（${alert.resolution}）`}</li>)}</ul>
-            : !(snapshot.task && ids.has(snapshot.versionSessionId)) && <p>這週沒有照護提醒。</p>}
-        </section>
-        <section className="letter__tip">
-          <h3>可以這樣陪伴</h3>
-          <p>打電話時可以問問她「今天騎車會不會累？」，稱讚她這週持續運動。身體狀況或運動調整的問題，請交給醫療人員判斷。</p>
+
+        <section className="family-trend" aria-labelledby="family-trend-title">
+          <h2 id="family-trend-title">近 6 週運動趨勢 <small>分鐘</small></h2>
+          <div className="family-trend__bars">
+            {trend.map((item) => (
+              <button key={item.start} type="button" aria-pressed={item === week} disabled={!item.count}
+                aria-label={`查看 ${range(item)} 週報，${item.count ? `${item.minutes} 分鐘` : '無紀錄'}`}
+                data-partial={item.partial || undefined} onClick={() => selectWeek(item.start)}>
+                <strong>{item.count ? item.minutes : '—'}</strong>
+                <span className="family-trend__bar" style={{ height: Math.round(100 * item.minutes / maximum) }} />
+                <span className="family-trend__date">{compactDate(item.start)}</span>
+              </button>
+            ))}
+          </div>
+          <p>點選長條查看該週報告。{current.partial && `斜紋為本週累計至 ${compactDate(current.end)} 的時間。`}{trend.some((item) => !item.count) && '「—」代表沒有紀錄。'}</p>
         </section>
       </div>
-      <footer className="letter__foot">由 CareProof 家屬協作 Agent 依已確認紀錄整理・不含診斷或處方建議</footer>
+
+      <div className="family-report__body">
+        <section className="card family-report__agent">
+          <CardTitle title="家屬協作 Agent" icon="spark" />
+          <p className="family-report__lead">達到場次目標 {week.completed} 次，提早停止 {week.stopped} 次。</p>
+          {week.agent && <div className="family-report__note">
+            <h3>{compactDate(week.agent.date)}・{week.agent.title}</h3>
+            <p>{week.agent.detail}</p>
+          </div>}
+          {(week.alerts.length > 0 || week.taskStatus) && <div className="family-report__note">
+            <h3>照護進度</h3>
+            {week.alerts.map((alert) => <p key={alert.id}>{compactDate(alert.date)}・{alert.title}。{alert.resolution}</p>)}
+            {week.taskStatus && <p>目前的配戴回報進度為「{statusLabels[week.taskStatus]}」。</p>}
+          </div>}
+          <div className="letter__tip">
+            <h3>可以這樣陪伴</h3>
+            <p>聊到 {compactDate(topic.date)} 的{equipmentInfo[topic.equipment].label}時，可以問問「{question}」</p>
+          </div>
+        </section>
+
+        <section className="card family-report__activity">
+          <CardTitle title="當週運動明細" icon="calendar" />
+          <ul>
+            {week.sessions.map((item) => {
+              const info = equipmentInfo[item.equipment];
+              return (
+                <li key={item.id}>
+                  <span className="session-line__icon" style={{ color: info.color }}><Icon name={info.icon} size={21} /></span>
+                  <div>
+                    <strong>{info.label}</strong>
+                    <small>{compactDate(item.date)}（{weekday(item.date)}）{item.time}</small>
+                  </div>
+                  <div className="family-report__duration">
+                    <strong>{item.durationMinutes} 分鐘</strong>
+                    {item.targetMinutes > 0 && <small>該場目標 {item.targetMinutes} 分鐘</small>}
+                  </div>
+                  {item.stoppedEarly && <p>提早結束</p>}
+                  {item.missingMinutes > 0 && <p>{gapPhrase(item) ?? `心跳缺測 ${item.missingMinutes} 分鐘`}</p>}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="family-report__quality"><Icon name="info" size={17} />
+            {week.missingMinutes
+              ? `心跳共缺測 ${week.missingMinutes} 分鐘。運動時間照常計算，缺測處保留空白，不補數值。`
+              : '當週沒有標記心跳缺測的場次。'}
+          </p>
+        </section>
+      </div>
+
+      <details className="family-report__method">
+        <summary>資料說明與計算方式</summary>
+        <p>每週從週一算到週日，已分享的運動紀錄截至 {displayTime(current.end)}。時間比較只看前一週相同的星期範圍，沒有可比紀錄時不計算增減。</p>
+        <p>每筆運動紀錄算一次，提早結束也計入，分鐘數依實際運動時間加總。運動次數進度以當週次數除以目前每週安排的次數，四捨五入至整數，最高顯示 100%。沒有安排時顯示「—」。達到場次目標需完成該場目標分鐘數，且無提早停止。</p>
+        <p>家屬協作 Agent 依已分享的運動摘要整理，另列出當週最近一筆家屬 Agent 紀錄與相關照護提醒。週報不提供診斷或處方建議。</p>
+      </details>
     </article>
   );
 }

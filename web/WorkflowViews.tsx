@@ -3,7 +3,7 @@ import type { AuthorizedSnapshot } from '../shared/access.js';
 import type { CareStatus, DemoSnapshot, Equipment, SafetyAlert, Session, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { MetricLanes, TrendChart } from './charts';
 import { Icon } from './icon';
-import { compactDate, equipmentInfo, latestFirst, minutesOverCeiling, recordedPercent, weekday, weekStart, weekSummary, zoneMinutes } from './sessionAnalytics';
+import { compactDate, equipmentInfo, latestFirst, planSummary, recordedPercent, weekday, weekSummary, zoneMinutes } from './sessionAnalytics';
 import { Badge, CardTitle, CountUp, displayTime, gapPhrase, Metric, offset, progressSentence, shortStatus, statusLabels, statusSteps, stopPhrase, Term, Timeline, type RunAction } from './ui';
 
 const nextCareStep = {
@@ -584,16 +584,15 @@ export function MedicalClinical({ snapshot, sessionId, onSelect, onOpenLedger }:
 }) {
   const plan = snapshot.plan;
   const ordered = latestFirst(snapshot.sessions).reverse();
-  const selected = snapshot.sessions.find((item) => item.id === sessionId) ?? ordered.at(-1)!;
-  const zones = ordered.reduce((sum, item) => {
+  const selected = snapshot.sessions.find((item) => item.id === sessionId) ?? ordered.at(-1);
+  if (!selected) return <section className="card empty-state" role="status">目前沒有運動紀錄。</section>;
+  const period = planSummary(ordered, plan);
+  const zones = period.sessions.reduce((sum, item) => {
     const zone = zoneMinutes(item, plan);
     return { easy: sum.easy + zone.easy, target: sum.target + zone.target, hard: sum.hard + zone.hard };
   }, { easy: 0, target: 0, hard: 0 });
   const totalZone = Math.max(1, zones.easy + zones.target + zones.hard);
-  const weeks = Math.max(1, new Set(ordered.map((item) => weekStart(item.date))).size);
-  const adherence = Math.round(100 * ordered.length / (weeks * (plan?.weeklySessions ?? 4)));
-  const over = ordered.reduce((sum, item) => sum + minutesOverCeiling(item, plan?.bpmCeiling ?? 999), 0);
-  const gapSessions = ordered.filter((item) => item.missingMinutes > 0);
+  const gapSessions = period.sessions.filter((item) => item.missingMinutes > 0);
   const [before, after] = snapshot.baselines;
 
   return (
@@ -604,16 +603,20 @@ export function MedicalClinical({ snapshot, sessionId, onSelect, onOpenLedger }:
           <CardTitle title="運動安排與遵從情形" detail={plan ? `${plan.note}・${plan.confirmedBy}` : undefined} icon="medical" />
           <Badge tone="neutral">平台不開立或調整處方</Badge>
         </div>
-        <dl className="stat-grid">
-          <div className="stat"><dt>安排</dt><dd>{plan?.weeklySessions}<small>次/週・{plan?.minutesPerSession} 分</small></dd></div>
-          <div className="stat"><dt>完成率</dt><dd><CountUp value={adherence} /><small>%（{ordered.length} 場 / {weeks} 週）</small></dd></div>
-          <div className="stat"><dt><Term explain="依每分鐘 METs 計算，落在醫療團隊安排範圍內的時間比例。">強度在範圍內</Term></dt><dd><CountUp value={Math.round(100 * zones.target / totalZone)} /><small>%</small></dd></div>
-          <div className="stat stat--warn"><dt>超過心率上限</dt><dd>{over}<small>分鐘（{snapshot.alerts.filter((alert) => alert.level === 'stop').length} 場）</small></dd></div>
-          <div className="stat"><dt>心率缺測場次</dt><dd>{gapSessions.length}<small>場・{gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0)} 分</small></dd></div>
-          {before && after && <div className="stat"><dt>安靜心率</dt><dd>{before.restingBpm}→{after.restingBpm}<small>bpm</small></dd></div>}
-        </dl>
+        {plan && period.end ? <>
+          <p className="muted">本期統計從 {displayTime(plan.startDate)} 至 {displayTime(period.end)}，共 {period.weeks} 週。每週安排 {plan.weeklySessions} 場，沒有紀錄或未滿一週也算一週，完成率可超過 100%。</p>
+          <dl className="stat-grid">
+            <div className="stat"><dt>安排</dt><dd>{plan.weeklySessions}<small>次/週・{plan.minutesPerSession} 分</small></dd></div>
+            <div className="stat"><dt>本期次數完成率</dt><dd>{period.percent === null ? '—' : <><CountUp value={period.percent} /><small>%（{period.sessions.length} 場 / {period.targetSessions} 場）</small></>}</dd></div>
+            <div className="stat"><dt><Term explain="依每分鐘 METs 計算，落在醫療團隊安排範圍內的時間比例。">強度在範圍內</Term></dt><dd><CountUp value={Math.round(100 * zones.target / totalZone)} /><small>%</small></dd></div>
+            <div className="stat stat--warn"><dt>超過心率上限</dt><dd>{period.overCeiling.readings}<small>筆（{period.overCeiling.sessions} 場）</small></dd></div>
+            <div className="stat"><dt>心率缺測場次</dt><dd>{gapSessions.length}<small>場・{gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0)} 分</small></dd></div>
+            {before && after && <div className="stat"><dt>安靜心率</dt><dd>{before.restingBpm}→{after.restingBpm}<small>bpm</small></dd></div>}
+          </dl>
+        </> : <p className="muted">{plan ? '本期尚無運動紀錄。' : '尚未設定運動計畫。'}</p>}
       </section>
 
+      {plan && ordered.length > period.sessions.length && <p className="muted">以下趨勢與明細包含計畫前的 {ordered.length - period.sessions.length} 場紀錄。</p>}
       <div className="trend-grid trend-grid--three">
         <TrendChart title="運動前收縮壓" unit="mmHg" color="#3f7f95" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.before?.systolic ?? null }))} />
         <TrendChart title="運動後收縮壓" unit="mmHg" color="#5b6f8f" points={ordered.map((item) => ({ label: compactDate(item.date), value: item.after?.systolic ?? null }))} />
@@ -625,7 +628,7 @@ export function MedicalClinical({ snapshot, sessionId, onSelect, onOpenLedger }:
           <div className="section-header">
             <CardTitle title="場次生理紀錄" detail="心率、血氧、功率與強度" icon="pulse" />
             <select className="compact-select" value={selected.id} onChange={(event) => onSelect(event.target.value)} aria-label="選擇場次">
-              {latestFirst(snapshot.sessions).map((item) => <option key={item.id} value={item.id}>{compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}</option>)}
+              {latestFirst(snapshot.sessions).map((item) => <option key={item.id} value={item.id}>{compactDate(item.date)}（{weekday(item.date)}）{equipmentInfo[item.equipment].label}・{item.id}{plan && item.date < plan.startDate && '（計畫前）'}</option>)}
             </select>
           </div>
           <MetricLanes session={selected} lanes={['bpm', 'spo2', 'watts', 'mets']} ceiling={plan?.bpmCeiling} laneHeight={64} />

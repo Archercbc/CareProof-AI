@@ -50,53 +50,63 @@ function linkParams(caseId: string, link: Link, seq: number) {
 export async function seedAccess(db: Db, caseId: string, createdAt: string, make: () => Link[]): Promise<boolean> {
   return db.transaction(async (tx) => {
     await ensureCase(tx, caseId, createdAt);
-    const claimed = await tx.query(
-      'insert into access_seed (case_id, seeded_at) values ($1, $2) on conflict do nothing returning case_id',
-      [caseId, createdAt],
-    );
-    if (claimed.length === 0) return false;
-    const links = make();
-    for (const [index, link] of links.entries()) {
-      await tx.query(insertLinkSql, linkParams(caseId, link, links.length - index));
-    }
-    return true;
+    return seedAccessIn(tx, caseId, createdAt, make);
   });
 }
 
-function need(resolve: ResolveAccount, accountId: string) {
-  const account = resolve(accountId);
-  if (!account) throw new Error(`找不到帳號目錄裡的帳號：${accountId}`);
-  return account;
+/** 在已確保個案存在的交易內認領並寫入初始授權。 */
+export async function seedAccessIn(
+  tx: Db, caseId: string, createdAt: string, make: () => Link[] | Promise<Link[]>,
+): Promise<boolean> {
+  const claimed = await tx.query(
+    'insert into access_seed (case_id, seeded_at) values ($1, $2) on conflict do nothing returning case_id',
+    [caseId, createdAt],
+  );
+  if (claimed.length === 0) return false;
+  const links = await make();
+  for (const [index, link] of links.entries()) {
+    await tx.query(insertLinkSql, linkParams(caseId, link, links.length - index));
+  }
+  return true;
 }
 
 /** order by seq desc。account 由 resolve 還原；status 欄先填 'active'，由呼叫端的 linkStatus 推導。 */
 export async function listLinks(db: Db, caseId: string, resolve: ResolveAccount): Promise<Link[]> {
   const found = await db.query<Row>('select * from access_links where case_id = $1 order by seq desc', [caseId]);
-  return found.map((row): Link => ({
-    id: row.id as string,
-    account: need(resolve, row.account_id as string),
-    caseId: row.case_id as string,
-    scopes: row.scopes as Link['scopes'],
-    grantedAt: row.granted_at as string,
-    expiresAt: row.expires_at as string,
-    notifications: row.notifications as boolean,
-    status: 'active',
-    revokedAt: row.revoked_at as string | null,
-  }));
+  return found.flatMap((row): Link[] => {
+    const account = resolve(row.account_id as string);
+    if (!account) return [];
+    return [{
+      id: row.id as string,
+      account,
+      caseId: row.case_id as string,
+      scopes: row.scopes as Link['scopes'],
+      grantedAt: row.granted_at as string,
+      expiresAt: row.expires_at as string,
+      notifications: row.notifications as boolean,
+      status: 'active',
+      revokedAt: row.revoked_at as string | null,
+    }];
+  });
 }
 
 export async function listInvites(db: Db, caseId: string, resolve: ResolveAccount): Promise<StoredInvite[]> {
   const found = await db.query<Row>('select * from access_invitations where case_id = $1 order by seq desc', [caseId]);
-  return found.map((row): StoredInvite => ({
-    id: row.id as string,
-    account: need(resolve, row.account_id as string),
-    caseId: row.case_id as string,
-    days: row.days as ShareDays,
-    issuedAt: row.issued_at as string,
-    expiresAt: row.expires_at as string,
-    status: row.status as StoredInvite['status'],
-    codeDigest: row.code_digest as string,
-  }));
+  return found.flatMap((row): StoredInvite[] => {
+    const account = resolve(row.account_id as string);
+    // 舊資料若含本人或無法解析的接收人，該邀請不可使用，也不應阻斷其他人的撤權。
+    if (!account) return [];
+    return [{
+      id: row.id as string,
+      account,
+      caseId: row.case_id as string,
+      days: row.days as ShareDays,
+      issuedAt: row.issued_at as string,
+      expiresAt: row.expires_at as string,
+      status: row.status as StoredInvite['status'],
+      codeDigest: row.code_digest as string,
+    }];
+  });
 }
 
 // seq = coalesce(max(seq), 0) + 1，單句 insert
@@ -110,12 +120,22 @@ export async function insertLink(tx: Db, caseId: string, link: Link): Promise<vo
   );
 }
 
-export async function setLinkRevoked(tx: Db, caseId: string, linkId: string, revokedAt: string): Promise<void> {
-  await tx.query('update access_links set revoked_at = $3 where case_id = $1 and id = $2', [caseId, linkId, revokedAt]);
+export async function setLinkRevoked(tx: Db, caseId: string, linkId: string, revokedAt: string) {
+  const rows = await tx.query('update access_links set revoked_at = $3 where case_id = $1 and id = $2 returning id',
+    [caseId, linkId, revokedAt]);
+  return rows.length === 1;
 }
 
-export async function setLinkNotifications(tx: Db, caseId: string, linkId: string, enabled: boolean): Promise<void> {
-  await tx.query('update access_links set notifications = $3 where case_id = $1 and id = $2', [caseId, linkId, enabled]);
+export async function setLinkNotifications(tx: Db, caseId: string, linkId: string, enabled: boolean) {
+  const rows = await tx.query('update access_links set notifications = $3 where case_id = $1 and id = $2 returning id',
+    [caseId, linkId, enabled]);
+  return rows.length === 1;
+}
+
+export async function setLinkScopes(tx: Db, caseId: string, link: Link) {
+  const rows = await tx.query('update access_links set scopes = $3 where case_id = $1 and id = $2 returning id',
+    [caseId, link.id, link.scopes]);
+  return rows.length === 1;
 }
 
 export async function insertInvite(tx: Db, caseId: string, invite: StoredInvite): Promise<void> {

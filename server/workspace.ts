@@ -24,12 +24,16 @@ function elderChart(session: Session): Session {
 
 export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | null, reviews: Review[]): AuthorizedSnapshot {
   const scopes = new Set(link?.scopes);
-  const clinicalHistory = scopes.has('version-verify');
-  const workflow = scopes.has('care-workflow');
+  const family = !owner && link?.account.role === 'family';
+  const exercise = !family || scopes.has('exercise-summary');
+  const clinicalHistory = !family && scopes.has('version-verify');
+  const workflow = !family && scopes.has('care-workflow');
   const basicStatus = scopes.has('care-status');
-  const detail = scopes.has('exercise-detail');
-  const history = scopes.has('care-history');
-  const visibleSessions = detail
+  // 家屬的 Agent 紀錄與警示可能同時包含運動和照護資訊，須具備兩項授權。
+  const combined = !family || (exercise && basicStatus);
+  const detail = !family && scopes.has('exercise-detail');
+  const history = !family && scopes.has('care-history');
+  const visibleSessions = !exercise ? [] : detail
     ? snapshot.sessions
     : owner
       ? snapshot.sessions.map(elderChart)
@@ -38,22 +42,24 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
 
   return {
     person: snapshot.person,
-    scenarioSessionId: snapshot.scenarioSessionId,
-    versionSessionId: snapshot.versionSessionId,
+    scenarioSessionId: exercise ? snapshot.scenarioSessionId : '',
+    familyReportThrough: exercise ? snapshot.familyReportThrough : '',
+    ...(family ? { familyCanViewCareStatus: basicStatus } : {}),
+    versionSessionId: exercise ? snapshot.versionSessionId : '',
     followUpSessionId: owner || workflow || detail ? snapshot.followUpSessionId : '',
     sessions: visibleSessions,
-    plan: snapshot.plan,
+    plan: exercise ? snapshot.plan : null,
     baselines: owner || detail ? snapshot.baselines : [],
-    alerts: snapshot.alerts.map((alert) => owner || workflow || detail || history ? alert : { ...alert, rule: '', detail: '' }),
-    intake: snapshot.intake,
-    agentLog: workflow || history ? snapshot.agentLog : snapshot.agentLog.filter(({ agent }) => agent === agentRole),
+    alerts: !combined ? [] : snapshot.alerts.map((alert) => owner || workflow || detail || history ? alert : { ...alert, rule: '', detail: '' }),
+    intake: exercise ? snapshot.intake : [],
+    agentLog: !combined ? [] : workflow || history ? snapshot.agentLog : snapshot.agentLog.filter(({ agent }) => agent === agentRole),
     task: owner || workflow ? snapshot.task : basicStatus && snapshot.task
       ? { id: '', status: snapshot.task.status, report: '', owner: '', due: '' }
       : null,
     help: owner || workflow ? snapshot.help : link?.notifications && snapshot.help
       ? { status: snapshot.help.status, recipient: '' }
       : null,
-    timeline: scopes.has('care-history') ? snapshot.timeline : [],
+    timeline: history ? snapshot.timeline : [],
     versions: clinicalHistory ? snapshot.versions : [],
     ...(clinicalHistory ? { reviews } : {}),
   };
@@ -113,6 +119,9 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     return { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
   }
   if (/進度|照護|回訪|待辦|接手|確認/.test(message)) {
+    if (snapshot.familyCanViewCareStatus === false) {
+      return { intent: 'scope', reply: '尚未取得查看照護進度的授權。' };
+    }
     if (!snapshot.task) {
       const current = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
       if (current?.gap) return { intent: 'status', reply: '有一段心跳沒收到，目前尚未有回報。原因仍待確認。' };
@@ -122,6 +131,9 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
     return { intent: 'status', reply: statusReplies[snapshot.task.status] + (snapshot.task.status === 'accepted' && owner ? owner : '') };
   }
   if (/手環|配戴|回報|鬆掉|鬆了/.test(message)) {
+    if (snapshot.familyCanViewCareStatus === false) {
+      return { intent: 'scope', reply: '尚未取得查看照護進度的授權。' };
+    }
     return {
       intent: 'report',
       reply: owner
@@ -134,7 +146,15 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
   }
   if (!/運動|時間|分鐘|完成|心率|心跳|缺測|缺口|資料空白|停下/.test(message)) {
     if (owner) return smallTalk(message, snapshot.person.name);
-    return { intent: 'scope', reply: '我可以查運動紀錄、提早停止的情形，以及照護人員的接手進度。你想查哪一項？' };
+    const exercise = link?.scopes.includes('exercise-summary');
+    const care = snapshot.familyCanViewCareStatus !== false;
+    if (!exercise && !care) return { intent: 'scope', reply: '尚未取得查看運動摘要或照護進度的授權。' };
+    if (!care) return { intent: 'scope', reply: '我可以查運動紀錄、提早停止與心跳紀錄的空白時段。' };
+    if (!exercise) return { intent: 'scope', reply: '我可以查照護人員的接手進度。' };
+    return { intent: 'scope', reply: '我可以查運動紀錄、提早停止與心跳紀錄的空白時段，以及照護人員的接手進度。' };
+  }
+  if (!owner && !link?.scopes.includes('exercise-summary')) {
+    return { intent: 'scope', reply: '尚未取得查看運動摘要的授權。' };
   }
   const session = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId);
   if (!session) return { intent: 'record', reply: '目前沒有可查閱的運動場次。' };

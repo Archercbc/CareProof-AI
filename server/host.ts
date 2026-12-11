@@ -136,7 +136,7 @@ async function startApp(): Promise<App> {
   console.log(`登入：Supabase Auth（${supabaseUrl}）`);
   const authenticator = createSupabaseAuthenticator({ url: supabaseUrl, publishableKey });
   const push = phonePush();
-  return createApp({ db, authenticator, push, pushAuthDb: push ? getPushAuthDb(db) : db });
+  return createApp({ db, authenticator, push, pushAuthDb: getPushAuthDb(db) });
 }
 
 export function getApp(): Promise<App> {

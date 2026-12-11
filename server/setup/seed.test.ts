@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { demoProfiles } from '../access.js';
+import type { Db } from '../db/db.js';
 import { seedDemo } from '../db/demo-store.js';
 import { migrate } from '../db/migrate.js';
+import { seedProfiles } from '../db/profile-store.js';
 import { openTestDb } from '../db/testing.js';
 import { createDemo, initialState } from '../demo.js';
 import {
@@ -25,7 +27,84 @@ test('seedCase：帳號、個案資料、授權都種進去，授權的帳號都
   const links = await db.query<{ account_id: string }>('select account_id from access_links order by seq desc');
   assert.deepEqual(links.map(({ account_id }) => account_id), ['family', 'care', 'coach', 'medical']);
   const [sessions] = await db.query<{ n: number }>('select count(*) as n from exercise_sessions');
-  assert.equal(sessions.n, 13);
+  assert.equal(sessions.n, 24);
+});
+
+async function familyScopes(db: Db) {
+  const [link] = await db.query<{ scopes: string[] }>(
+    "select scopes from access_links where case_id = 'CP-001' and account_id = 'family'");
+  return link.scopes;
+}
+
+test('空庫併發初始化：第一筆交易提交後另一個程序先跑完，仍由建案者一次寫入提醒授權', async (t) => {
+  const db = await openTestDb(t);
+  let second: Awaited<ReturnType<typeof seedCase>> | undefined;
+  const firstDb: Db = {
+    ...db,
+    async transaction(fn) {
+      const result = await db.transaction(fn);
+      // PGlite 只有一條連線，在提交後、第一個程序繼續前讓第二個程序執行。
+      second ??= await seedCase(db, now);
+      return result;
+    },
+  };
+  const first = await seedCase(firstDb, now);
+  await seedCase(db, now);
+  assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status', 'reminder-manage']);
+  assert.deepEqual(first, { profiles: 8, demo: true, access: true });
+  assert.deepEqual(second, { profiles: 0, demo: false, access: false });
+});
+
+test('初次授權中途失敗會一併回滾新案，重試仍有示範提醒授權', async (t) => {
+  const db = await openTestDb(t);
+  await db.exec("alter table access_links add constraint reject_coach check (account_id <> 'coach')");
+  await assert.rejects(seedCase(db, now), /reject_coach/);
+  assert.deepEqual(await db.query('select id from cases'), []);
+  await db.exec('alter table access_links drop constraint reject_coach');
+  await seedCase(db, now);
+  assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status', 'reminder-manage']);
+});
+
+for (const id of ['family', 'elder']) {
+  test(`新案的 ${id} 已綁定其他 Auth 帳號，不自動開放家屬管理提醒`, async (t) => {
+    const db = await openTestDb(t);
+    await seedProfiles(db, demoProfiles);
+    await db.query("update profiles set auth_user_id = '00000000-0000-4000-8000-000000000099' where id = $1", [id]);
+    await seedCase(db, now);
+    assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status']);
+  });
+}
+
+test('新案的 elder 已改為其他角色，不自動開放家屬管理提醒', async (t) => {
+  const db = await openTestDb(t);
+  await seedProfiles(db, demoProfiles);
+  await db.query("update profiles set role = 'care' where id = 'elder'");
+  await seedCase(db, now);
+  assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status']);
+});
+
+test('既有 CP-001 只留下名冊，補種狀態與授權時也不自動開放家屬管理提醒', async (t) => {
+  const db = await openTestDb(t);
+  await db.query("insert into cases (id, created_at) values ('CP-001', $1)", [new Date(now()).toISOString()]);
+  await seedCase(db, now);
+  assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status']);
+});
+
+test('補種既有王奶奶個案的授權時，不自動開放家屬管理提醒', async (t) => {
+  const db = await openTestDb(t);
+  await seedDemo(db, 'CP-001', new Date(now()).toISOString(), initialState);
+  await seedDemoCases(db, now);
+  assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status']);
+});
+
+test('身分與分享授權表啟用 RLS，沒有開放直接讀寫的原則', async (t) => {
+  const db = await openTestDb(t);
+  const tables = await db.query<{ relname: string }>(`
+    select relname from pg_class
+    where oid in ('public.profiles'::regclass, 'public.access_links'::regclass)
+      and relrowsecurity and not exists (select 1 from pg_policy where polrelid = pg_class.oid)
+    order by relname`);
+  assert.deepEqual(tables.map(({ relname }) => relname), ['access_links', 'profiles']);
 });
 
 test('seedCase 重跑：什麼都不再寫，已有的資料不被改', async (t) => {

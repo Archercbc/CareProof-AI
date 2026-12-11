@@ -48,7 +48,7 @@ test('loadDemo：找不到個案狀態就丟錯', async (t) => {
 test('場次 body 往返逐位元相同，雜湊重算等於入庫的 source_digest', async (t) => {
   const db = await seeded(t);
   const rows = await db.query<{ body: string }>('select body from exercise_sessions where case_id = $1', [caseId]);
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 24);
   for (const { body } of rows) assert.equal(JSON.stringify(JSON.parse(body)), body);
   const { state } = await loadDemo(db, caseId);
   const scenario = state.sessions.find(({ id }) => id === 'TSX-012');

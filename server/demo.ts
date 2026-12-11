@@ -180,11 +180,22 @@ function makeSession(spec: SessionSpec): Session {
   };
 }
 
+// 補入的歷史場次使用獨立編號，保留原有場次與後續人工登錄的流水號。
+function historicalSession(spec: SessionSpec): Session {
+  return { ...makeSession(spec), id: `TSX-H${String(spec.sequence).padStart(3, '0')}` };
+}
+
+const firstWeekRide = historicalSession({ sequence: 3, date: '2026-10-17', equipment: 'cycle', durationMinutes: 12, targetMinutes: 20, load: 1, rpe: 3 });
+const octoberGap = historicalSession({ sequence: 6, date: '2026-10-23', equipment: 'cycle', durationMinutes: 14, targetMinutes: 20, gap: { fromMinute: 5, toMinute: 8 } });
+const octoberRide = historicalSession({ sequence: 11, date: '2026-10-31', equipment: 'cycle', durationMinutes: 16, targetMinutes: 20 });
+const novemberGap = makeSession({ sequence: 4, date: '2026-11-08', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20, gap: { fromMinute: 8, toMinute: 10 } });
+
 // 主範例：奶奶騎到一半心跳很快、覺得很喘，所以停止。不是缺資料。
 const scenario = makeSession({
   sequence: 12, date: '2026-11-18', equipment: 'cycle', durationMinutes: 20, rpe: 8,
   stopAt: 11, stopReason: 'heart-rate', selfReport: '心跳好快、很喘，沒辦法繼續運動。',
 });
+const novemberRide = makeSession({ sequence: 7, date: '2026-11-12', equipment: 'cycle', durationMinutes: 20, load: 2, rpe: 4 });
 const nextSession = makeSession({ sequence: 13, date: '2026-11-19', equipment: 'cycle', durationMinutes: 20 });
 const mismatchSession = makeSession({ sequence: 10, date: '2026-11-16', time: '15:10', equipment: 'arm', durationMinutes: 15, rpe: 7 });
 const sessions = [
@@ -194,16 +205,28 @@ const sessions = [
   mismatchSession,
   makeSession({ sequence: 9, date: '2026-11-14', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
   makeSession({ sequence: 8, date: '2026-11-13', time: '10:20', equipment: 'strength', durationMinutes: 18, rpe: 5 }),
-  makeSession({ sequence: 7, date: '2026-11-12', equipment: 'cycle', durationMinutes: 20, load: 2, rpe: 4 }),
+  novemberRide,
   makeSession({ sequence: 6, date: '2026-11-10', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
   makeSession({ sequence: 5, date: '2026-11-09', time: '15:10', equipment: 'arm', durationMinutes: 12, targetMinutes: 15, rpe: 3 }),
-  makeSession({ sequence: 4, date: '2026-11-08', equipment: 'cycle', durationMinutes: 18, targetMinutes: 20 }),
+  novemberGap,
   makeSession({ sequence: 3, date: '2026-11-06', time: '10:20', equipment: 'strength', durationMinutes: 15, targetMinutes: 18, rpe: 4 }),
   makeSession({ sequence: 2, date: '2026-11-04', equipment: 'cycle', durationMinutes: 16, targetMinutes: 20, rpe: 3 }),
   makeSession({ sequence: 1, date: '2026-11-02', equipment: 'cycle', durationMinutes: 15, targetMinutes: 20, load: 1, rpe: 3 }),
+  octoberRide,
+  historicalSession({ sequence: 10, date: '2026-10-30', time: '10:20', equipment: 'strength', durationMinutes: 15, targetMinutes: 18, rpe: 5 }),
+  historicalSession({ sequence: 9, date: '2026-10-28', equipment: 'cycle', durationMinutes: 15, targetMinutes: 20, rpe: 3 }),
+  historicalSession({ sequence: 8, date: '2026-10-26', equipment: 'cycle', durationMinutes: 14, targetMinutes: 20, load: 1, rpe: 3 }),
+  historicalSession({ sequence: 7, date: '2026-10-25', time: '10:20', equipment: 'strength', durationMinutes: 15, targetMinutes: 18 }),
+  octoberGap,
+  historicalSession({ sequence: 5, date: '2026-10-21', time: '15:10', equipment: 'arm', durationMinutes: 12, targetMinutes: 15, rpe: 3 }),
+  historicalSession({ sequence: 4, date: '2026-10-19', equipment: 'cycle', durationMinutes: 12, targetMinutes: 20, load: 1, rpe: 3 }),
+  firstWeekRide,
+  historicalSession({ sequence: 2, date: '2026-10-14', time: '15:10', equipment: 'arm', durationMinutes: 10, targetMinutes: 15, rpe: 3 }),
+  historicalSession({ sequence: 1, date: '2026-10-12', equipment: 'cycle', durationMinutes: 10, targetMinutes: 20, load: 1, rpe: 3 }),
 ];
 
 const plan: ExercisePlan = {
+  startDate: '2026-11-02',
   weeklySessions: 4,
   minutesPerSession: 20,
   metsLow: 2.5,
@@ -215,11 +238,11 @@ const plan: ExercisePlan = {
 
 const baselines: Baseline[] = [
   {
-    date: '2026-10-30', label: '前測（出院後兩週）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
+    date: '2026-10-30', label: '前測（本期計畫開始前）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
     weightKg: 56.8, muscleKg: 19.2, bodyFatPct: 31.5, gripKg: 16.4, vo2max: 15.8, sitToStand: 9, restingBpm: 76,
   },
   {
-    date: '2026-11-17', label: '追蹤（運動三週）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
+    date: '2026-11-17', label: '追蹤（本期計畫第 3 週）', source: 'InBody／金上達握力／宇康銀髮體適能（模擬）',
     weightKg: 57.1, muscleKg: 19.8, bodyFatPct: 30.6, gripKg: 18.1, vo2max: 17.2, sitToStand: 12, restingBpm: 72,
   },
 ];
@@ -270,12 +293,32 @@ const intake: IntakeRecord[] = [
 
 const initialAgentLog: AgentEntry[] = [
   {
+    id: 'AG-09', time: '2026-10-17T09:53:00+08:00', agent: 'family', kind: 'agent', title: '整理週末騎乘紀錄',
+    detail: `奶奶今天騎了 ${firstWeekRide.durationMinutes} 分鐘。可以問問她，週末喜歡自己騎，還是有人陪著聊聊天？（${firstWeekRide.id}）`,
+  },
+  {
+    id: 'AG-10', time: '2026-10-23T09:55:00+08:00', agent: 'family', kind: 'agent', title: '標出心率紀錄的空白時段',
+    detail: `這次有 ${octoberGap.missingMinutes} 分鐘沒收到心率，原因還不清楚。訓練台記錄的 ${octoberGap.durationMinutes} 分鐘已全數計入。（${octoberGap.id}）`,
+  },
+  {
+    id: 'AG-11', time: '2026-10-31T09:57:00+08:00', agent: 'family', kind: 'agent', title: '比對兩次週末騎乘時間',
+    detail: `奶奶今天騎了 ${octoberRide.durationMinutes} 分鐘，比 10/17 多了 ${octoberRide.durationMinutes - firstWeekRide.durationMinutes} 分鐘。（${octoberRide.id}、${firstWeekRide.id}）`,
+  },
+  {
+    id: 'AG-12', time: '2026-11-08T09:59:00+08:00', agent: 'family', kind: 'agent', title: '標示騎乘期間的心率缺口',
+    detail: `騎乘 ${novemberGap.durationMinutes} 分鐘，其中 ${novemberGap.missingMinutes} 分鐘沒收到心率。這段資料保留空白，原因還不清楚。（${novemberGap.id}）`,
+  },
+  {
     id: 'AG-01', time: '2026-11-18T09:51:02+08:00', agent: 'care', kind: 'rule', title: '安全流程：心率超過上限',
     detail: `奶奶表示心跳好快、很喘。設備提示停止運動，直接通知${caregiver}，安全流程不等待 Agent。`,
   },
   {
     id: 'AG-02', time: '2026-11-18T10:04:00+08:00', agent: 'care', kind: 'human', title: '待居服員確認',
     detail: '尚未電話確認。下一次訪視要問當時喘的感覺，並看要不要降低強度。',
+  },
+  {
+    id: 'AG-13', time: '2026-11-12T10:04:05+08:00', agent: 'family', kind: 'agent', title: '整理當天的運動紀錄',
+    detail: `奶奶今天完成 ${novemberRide.durationMinutes} 分鐘騎乘。（${novemberRide.id}）`,
   },
   {
     id: 'AG-03', time: '2026-11-16T15:27:05+08:00', agent: 'coach', kind: 'agent', title: '標記手搖機時間不一致',
@@ -290,12 +333,12 @@ const initialAgentLog: AgentEntry[] = [
     detail: `以白話說明今天騎了 ${scenario.durationMinutes} 分鐘，心跳很快、很喘，先停下來是對的。`,
   },
   {
-    id: 'AG-06', time: '2026-11-18T10:00:07+08:00', agent: 'family', kind: 'agent', title: '主動通知家屬',
-    detail: `奶奶今天騎到第 ${scenario.durationMinutes} 分鐘說「${scenario.selfReport}」設備已請她停下。不是資料不見。`,
+    id: 'AG-06', time: '2026-11-18T10:00:07+08:00', agent: 'family', kind: 'agent', title: '更新家屬摘要',
+    detail: `奶奶騎到第 ${scenario.durationMinutes} 分鐘停下來，當時說「${scenario.selfReport}」設備已提示停止。（${scenario.id}）`,
   },
   {
     id: 'AG-07', time: '2026-11-18T10:00:08+08:00', agent: 'medical', kind: 'agent', title: '整理長期摘要與來源',
-    detail: `彙整 ${sessions.length} 場紀錄、${baselines.length} 次前後測與 ${alerts.length} 件提醒，附資料來源與版本。`,
+    detail: `彙整 ${sessions.filter(({ date }) => date <= scenario.date).length} 場紀錄、${baselines.length} 次前後測與 ${alerts.length} 件提醒，附資料來源與版本。`,
   },
   {
     id: 'AG-08', time: '2026-11-18T10:06:13+08:00', agent: 'care', kind: 'agent', title: '排除重複上傳',
@@ -309,6 +352,7 @@ const initialDescription = '匯入運動紀錄：心跳很快、很喘，第 11 
 type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts' | 'intake' | 'agentLog'> & {
   scenario: Session;
   followUp: Session;
+  completedFollowUp?: boolean;
   plan: ExercisePlan;
   weightKg: number;
   description: string;
@@ -355,7 +399,7 @@ function makeCaseSeeds(): CaseSeed[] {
     }] : [];
     return {
       person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
-      plan: { ...plan, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
+      plan: { ...plan, startDate: first.date, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
       baselines: [], alerts: caseAlerts,
       intake: gapped ? [{
         id: 'INT-02', receivedAt: '2026-11-18T10:00:02+08:00', device: `${devices[equipment]}＋心率手環`, sessionId: first.id, check: 'gap',
@@ -366,7 +410,7 @@ function makeCaseSeeds(): CaseSeed[] {
   });
   return [{
     person: { id: 'CP-001', name: '王奶奶', age: 77, heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
-    scenario, followUp: nextSession, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
+    scenario, followUp: nextSession, completedFollowUp: true, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
     weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach', 'medical'], description: initialDescription,
   }, ...additional];
 }
@@ -602,9 +646,16 @@ export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSe
     const current = recorded.get(session.id);
     return current && isDeepStrictEqual(comparable(current), comparable(session));
   }).map(({ id }) => id));
+  // 種子的預設回訪不會推進週報。案例已匯入的回訪須與現有場次相符才計入。
+  const reportedThrough = seed.completedFollowUp && matched.has(seed.scenario.id) && matched.has(seed.followUp.id)
+    ? seed.followUp.date : seed.scenario.date;
+  const logged = new Set(state.extraIntake.map(({ sessionId }) => sessionId));
+  const familyReportThrough = state.sessions.reduce((latest, { id, date }) =>
+    logged.has(id) && date > latest ? date : latest, reportedThrough);
   return {
     person,
     scenarioSessionId: state.focusSessionId ?? seed.scenario.id,
+    familyReportThrough,
     versionSessionId: seed.scenario.id,
     followUpSessionId: seed.followUp.id,
     sessions: state.sessions,

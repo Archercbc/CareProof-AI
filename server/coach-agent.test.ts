@@ -35,9 +35,10 @@ test('教練 Agent：建議不超出醫療安排，且至少一項需醫療確�
   assert.ok(report.recommendations.some(({ needsMedicalConfirm }) => needsMedicalConfirm));
 });
 
-test('教練 Agent：每週列數加總為 13 場', () => {
-  assert.equal(report.trends.weekly.reduce((sum, { sessions }) => sum + sessions, 0), 13);
-  assert.equal(report.input.sessionsAnalysed, 13);
+test('教練 Agent：六週趨勢包含全部 24 場', () => {
+  assert.equal(report.trends.weekly.length, 6);
+  assert.equal(report.trends.weekly.reduce((sum, { sessions }) => sum + sessions, 0), 24);
+  assert.equal(report.input.sessionsAnalysed, 24);
 });
 
 test('教練 Agent：握力前後測為正向變化', () => {
@@ -47,8 +48,11 @@ test('教練 Agent：握力前後測為正向變化', () => {
   assert.equal(grip.improved, true);
 });
 
-test('教練 Agent：王奶奶的場次沒有心率缺測', () => {
-  assert.equal(report.trends.sameLoad?.rows.some(({ hrExcluded }) => hrExcluded), false);
+test('教練 Agent：只排除歷史缺測場次的心率，最近中止場次的資料仍完整', () => {
+  const rows = report.trends.sameLoad?.rows;
+  assert.ok(rows);
+  assert.deepEqual(rows.filter(({ hrExcluded }) => hrExcluded).map(({ id }) => id), ['TSX-H006', 'TSX-004']);
+  assert.ok(rows.some(({ id, stoppedEarly, hrExcluded }) => id === 'TSX-012' && stoppedEarly && !hrExcluded));
 });
 
 test('教練 Agent：回答使用目前個案發生的事件與運動安排', () => {

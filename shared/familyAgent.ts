@@ -222,11 +222,19 @@ function buildNotifications(snapshot: AuthorizedSnapshot): FamilyNotification[] 
   return notes.sort((a, b) => b.time.localeCompare(a.time) || rank[a.level] - rank[b.level]);
 }
 
+type FamilyActivity = Pick<AuthorizedSnapshot, 'sessions' | 'alerts' | 'plan' | 'familyReportThrough'>;
+
+function reportSessions({ sessions, familyReportThrough }: FamilyActivity) {
+  return familyReportThrough && sessions.some(({ date }) => date === familyReportThrough)
+    ? sessions.filter(({ date }) => date <= familyReportThrough)
+    : [];
+}
+
 // 各家屬工作頁使用同一個截止日及同一組週統計。
-export function familyWeeks(snapshot: Pick<AuthorizedSnapshot, 'sessions' | 'alerts' | 'plan'>) {
-  const ordered = chronological(snapshot.sessions);
+export function familyWeeks(snapshot: FamilyActivity) {
+  const ordered = chronological(reportSessions(snapshot));
   const latest = ordered.at(-1) ?? null;
-  if (!latest) return { latest, current: null, previous: null, history: [] };
+  if (!latest) return { latest, current: null, history: [] };
   const currentStart = mondayOf(latest.date);
   const groups = new Map<string, Session[]>();
   for (const session of ordered) {
@@ -247,15 +255,11 @@ export function familyWeeks(snapshot: Pick<AuthorizedSnapshot, 'sessions' | 'ale
       planned: snapshot.plan?.weeklySessions ?? null,
       plannedMinutes: snapshot.plan ? snapshot.plan.weeklySessions * snapshot.plan.minutesPerSession : null,
       current,
-      ...summarize(records, snapshot.alerts),
+      ...summarize(records, snapshot.alerts.filter(({ time }) => time.slice(0, 10) <= through)),
     };
   };
-  return {
-    latest,
-    current: digest(currentStart),
-    previous: digest(fromIndex(dayIndex(currentStart) - 7)),
-    history: [...groups.keys()].sort((a, b) => b.localeCompare(a)).map(digest),
-  };
+  const history = [...groups.keys()].sort((a, b) => b.localeCompare(a)).map(digest);
+  return { latest, current: history[0], history };
 }
 
 function recentSummary(snapshot: AuthorizedSnapshot, latestDate: string | null): RecentSummary {
@@ -282,7 +286,24 @@ function recentSummary(snapshot: AuthorizedSnapshot, latestDate: string | null):
   return { label: '最近 7 天', from, to: latestDate, planned, careProgress: careText, text, ...stats };
 }
 
+function familyAgentContext(snapshot: AuthorizedSnapshot): AuthorizedSnapshot {
+  const sessions = reportSessions(snapshot);
+  const ids = new Set(sessions.map(({ id }) => id));
+  const alerts = snapshot.familyCanViewCareStatus === false ? [] : snapshot.alerts.filter(({ sessionId, time }) =>
+    ids.has(sessionId) && time.slice(0, 10) <= snapshot.familyReportThrough);
+  return {
+    ...snapshot,
+    sessions,
+    alerts,
+    task: snapshot.familyCanViewCareStatus === false ? null : snapshot.task,
+  };
+}
+
 export function familyAgentReport(snapshot: AuthorizedSnapshot): FamilyAgentReport {
+  return buildFamilyAgentReport(familyAgentContext(snapshot));
+}
+
+function buildFamilyAgentReport(snapshot: AuthorizedSnapshot): FamilyAgentReport {
   const dates = snapshot.sessions.map(({ date }) => date).sort();
   const { latest, history } = familyWeeks(snapshot);
   const latestDate = latest?.date ?? null;
@@ -327,9 +348,10 @@ const weekLine = (week: WeekDigest) =>
   + (week.events.length ? `。留意：${week.events.join('；')}` : '');
 
 // 問答：依關鍵字判斷意圖，全部在本機以規則回答，不呼叫外部 API
-export function answerFamilyQuestion(question: string, snapshot: AuthorizedSnapshot): FamilyAnswer {
+export function answerFamilyQuestion(question: string, authorized: AuthorizedSnapshot): FamilyAnswer {
   const text = question.trim();
-  const report = familyAgentReport(snapshot);
+  const snapshot = familyAgentContext(authorized);
+  const report = buildFamilyAgentReport(snapshot);
   const call = callName(snapshot.person.name);
   const sorted = chronological(snapshot.sessions);
   const latest = sorted.at(-1);
@@ -378,6 +400,9 @@ export function answerFamilyQuestion(question: string, snapshot: AuthorizedSnaps
       ? '求助已發出，等待居服員接手。'
       : snapshot.help?.status === 'accepted' ? '先前的求助已由居服員接手。' : '';
     const taskStatus = snapshot.task ? `${careProgress[snapshot.task.status]}。` : '';
+    if (snapshot.familyCanViewCareStatus === false && (!askHelp || !helpStatus)) {
+      return { intent: 'scope', sources: [], reply: '目前未開放查詢照護進度。' };
+    }
     return {
       intent: 'status',
       sources: askHelp && snapshot.help ? ['FN-help'] : [],
@@ -393,6 +418,13 @@ export function answerFamilyQuestion(question: string, snapshot: AuthorizedSnaps
       sources: notes.map((note) => note.id),
       reply: `站內摘要列出這些事件。${notes.map((note) => `${note.title}。${note.message}${note.suggestion}`).join(' ')}`,
     };
+  }
+
+  if (/這週|本週|這星期/.test(text)) {
+    const week = report.history.find((item) => item.current);
+    return week
+      ? { intent: 'recent', sources: [...week.records.map(({ id }) => id), ...alertIds(week.records)], reply: weekLine(week) }
+      : { intent: 'recent', sources: [], reply: '目前沒有可查閱的運動紀錄。' };
   }
 
   if (/為什麼|停下|停止|停了|喘|累|發生什麼|怎麼了|中止|沒做完|打電話/.test(text)) {
@@ -426,14 +458,7 @@ export function answerFamilyQuestion(question: string, snapshot: AuthorizedSnaps
     };
   }
 
-  if (/這週|本週|這星期/.test(text)) {
-    const week = report.history.find((item) => item.current);
-    return week
-      ? { intent: 'recent', sources: [...week.records.map(({ id }) => id), ...alertIds(week.records)], reply: weekLine(week) }
-      : { intent: 'recent', sources: [], reply: '目前沒有可查閱的運動紀錄。' };
-  }
-
-  if (/近況|最近|今天|這週|本週|這星期|好嗎|還好|狀況|怎麼樣|如何/.test(text)) {
+  if (/近況|最近|今天|好嗎|還好|狀況|怎麼樣|如何/.test(text)) {
     const window = snapshot.sessions.filter((session) => session.date >= report.recentSummary.from);
     return { intent: 'recent', sources: [...window.map(({ id }) => id), ...alertIds(window)], reply: report.recentSummary.text };
   }

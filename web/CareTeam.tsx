@@ -8,15 +8,22 @@ const terms = [7, 30, 90] as const;
 const dateFormat = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeZone: 'Asia/Taipei' });
 const roleFor = (account: Account) => roles.find((entry) => entry.value === account.role)!;
 
+function sharingDate(value: string) {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? dateFormat.format(time) : '日期不明';
+}
+
 function Scopes({ scopes }: { scopes: Link['scopes'] }) {
   return <ul className="scope-list">{scopes.map((scope) => <li key={scope}><Icon name="check" size={14} />{scopeLabels[scope]}</li>)}</ul>;
 }
 
-function PersonCard({ link, editable, subjectName, onRevoke }: {
+function PersonCard({ link, editable, subjectName, onRevoke, onReminderAccess, busy }: {
   link: Link;
   editable: boolean;
   subjectName?: string;
   onRevoke: () => void;
+  onReminderAccess?: (enabled: boolean) => void;
+  busy?: boolean;
 }) {
   const role = roleFor(link.account);
   return (
@@ -27,8 +34,15 @@ function PersonCard({ link, editable, subjectName, onRevoke }: {
         <Badge tone={link.status === 'active' ? 'teal' : 'neutral'}>{link.status === 'active' ? '分享中' : link.status === 'expired' ? '已到期' : '已撤回'}</Badge>
       </div>
       <Scopes scopes={link.scopes} />
+      {editable && link.account.role === 'family' && onReminderAccess && (
+        <label className="checkbox-field team-reminder-access">
+          <input type="checkbox" disabled={busy} checked={link.scopes.includes('reminder-manage')}
+            onChange={(event) => onReminderAccess(event.target.checked)} />
+          <span>協助設定提醒<small>允許這位家屬查看和修改您的喝水、運動與吃藥時間。手機通知仍由您自己開啟。</small></span>
+        </label>
+      )}
       <div className="team-person__foot">
-        <span>{link.status === 'revoked' && link.revokedAt ? '撤回於 ' + dateFormat.format(new Date(link.revokedAt)) : '授權至 ' + dateFormat.format(new Date(link.expiresAt))}</span>
+        <span>{link.status === 'revoked' && link.revokedAt ? '撤回於 ' + sharingDate(link.revokedAt) : '授權至 ' + sharingDate(link.expiresAt)}</span>
         {editable && link.status === 'active' && <button className="text-button text-button--danger" type="button" onClick={onRevoke}>撤回授權</button>}
       </div>
     </article>
@@ -126,6 +140,12 @@ export function CareTeam({ account, view, subjectName, caseId, onUpdate, onBack 
     }
   }
 
+  async function changeReminderAccess(link: Link, enabled: boolean) {
+    if (busy) return;
+    const updated = await run('reminders', { linkId: link.id, enabled });
+    if (updated) setNotice(enabled ? `已允許${link.account.name}協助設定提醒。` : `已關閉${link.account.name}的提醒設定權限，保留原本的提醒時間。`);
+  }
+
   async function copyCode(code: string) {
     try {
       await navigator.clipboard.writeText(code);
@@ -146,7 +166,11 @@ export function CareTeam({ account, view, subjectName, caseId, onUpdate, onBack 
       <div className="team-grid">
         <section className="card team-roster">
           <div className="section-header"><h2>{owner ? '正在陪伴您的人' : '目前可查閱的個案授權'}</h2>{active.length > 0 && <span className="section-count">{active.length}</span>}</div>
-          {active.length ? active.map((link) => <PersonCard key={link.id} link={link} editable={owner} subjectName={subjectName} onRevoke={() => setRevokeTarget(link)} />) : <p className="empty-state">目前沒有有效的分享授權。</p>}
+          {active.length ? active.map((link) => (
+            <PersonCard key={link.id} link={link} editable={owner} subjectName={subjectName} busy={busy}
+              onReminderAccess={(enabled) => void changeReminderAccess(link, enabled)}
+              onRevoke={() => setRevokeTarget(link)} />
+          )) : <p className="empty-state">目前沒有有效的分享授權。</p>}
           {history.length > 0 && <details className="team-history"><summary>查看過往授權（{history.length}）</summary>{history.map((link) => <PersonCard key={link.id} link={link} editable={owner} subjectName={subjectName} onRevoke={() => {}} />)}</details>}
           {owner && pending.length > 0 && <div className="pending-list"><h3>等待對方接受</h3>{pending.map((item) => <p key={item.id}><strong>{item.account.name}</strong><span>{roleFor(item.account).label} ・ 分享 {item.days} 天</span></p>)}</div>}
         </section>
