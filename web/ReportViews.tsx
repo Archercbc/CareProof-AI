@@ -326,13 +326,16 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
   if (!session) return (
     <section className="card"><CardTitle title="等待共享授權" icon="shield" /><p className="status-message">照護摘要會在長輩開放家屬查看後顯示。</p></section>
   );
-  const sessions = upTo(snapshot.sessions, session.date);
-  const week = weekSummary(sessions, snapshot.plan, session.date);
-  const days = weeklyActivity(sessions, session.date);
-  const latest = latestFirst(sessions)[0];
+  const today = snapshot.familyReportThrough;
+  const sessions = latestFirst(upTo(snapshot.sessions, today));
+  const latest = sessions[0];
+  if (!latest) return <section className="card empty-state" role="status">目前沒有可整理的運動紀錄。</section>;
+  const week = weekSummary(sessions, snapshot.plan, today);
+  const days = weeklyActivity(sessions, today);
   const attention = [
-    ...snapshot.alerts.map((alert) => ({ id: alert.id, tone: alert.level === 'stop' ? 'red' : 'amber', title: `${compactDate(alert.time.slice(0, 10))} ${alert.title}`, text: alert.resolution })),
-    ...(session.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(session.date)} ${session.id} ${gapPhrase(session)}`, text: `原因待確認。${progressSentence(snapshot.task, true)}` }] : []),
+    ...snapshot.alerts.filter((alert) => alert.time.slice(0, 10) <= today)
+      .map((alert) => ({ id: alert.id, tone: alert.level === 'stop' ? 'red' : 'amber', title: `${compactDate(alert.time.slice(0, 10))} ${alert.title}`, text: alert.resolution })),
+    ...(latest.gap ? [{ id: 'gap', tone: 'amber', title: `${compactDate(latest.date)} ${latest.id} ${gapPhrase(latest)}`, text: '缺測的原因仍待確認。' }] : []),
   ];
 
   return (
@@ -371,7 +374,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
             <CardTitle title="照護進度" icon="care" />
             {snapshot.task && <Badge tone={snapshot.task.status === 'pending' ? 'amber' : 'teal'}>{statusLabels[snapshot.task.status]}</Badge>}
           </div>
-          <p className="status-message">{progressSentence(snapshot.task, Boolean(session.gap))}</p>
+          <p className="status-message">{progressSentence(snapshot.task, Boolean(latest.gap))}</p>
           <div className="family-help">
             <Icon name="help" size={18} />
             <span>{!notifications ? '你目前未開啟求助通知。' : snapshot.help
@@ -391,7 +394,7 @@ export function FamilyOverview({ snapshot, session, notifications, onOpenTeam }:
 
         <section className="card">
           <CardTitle title="最近的運動" icon="clock" />
-          <ul className="session-list">{latestFirst(sessions).slice(0, 5).map((item) => <SessionLine key={item.id} session={item} />)}</ul>
+          <ul className="session-list">{sessions.slice(0, 5).map((item) => <SessionLine key={item.id} session={item} />)}</ul>
         </section>
       </div>
     </div>
@@ -411,7 +414,9 @@ export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
     `${displayTime(start)} – ${start.slice(0, 4) === end.slice(0, 4) ? compactDate(end) : displayTime(end)}`;
   const selectWeek = (start: string) => setSelected(start === current.start ? '' : start);
   const days = new Set(week.sessions.map(({ date }) => date)).size;
-  const achieved = week.sessions.filter((item) => item.durationMinutes >= item.targetMinutes).length;
+  const plan = snapshot.plan;
+  const includesHistory = plan && week.sessions.some(({ date }) => date < plan.startDate);
+  const achieved = plan && !includesHistory ? week.sessions.filter((item) => item.durationMinutes >= item.targetMinutes).length : 0;
   const stopped = week.sessions.find(({ stoppedEarly }) => stoppedEarly);
   const topic = stopped ?? week.sessions.find(({ missingMinutes }) => missingMinutes) ?? week.sessions[0];
   const question = stopped ? '那天提早結束，後來休息得怎麼樣？'
@@ -445,7 +450,9 @@ export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
             <div><dt>次數完成度</dt><dd>{week.percent === null ? '—' : `${week.percent}%`}</dd></div>
           </dl>
           <p className="family-report__change">
-            {snapshot.plan?.weeklySessions ? `每週安排 ${snapshot.plan.weeklySessions} 次。` : '未設定每週次數。'}
+            {!plan?.weeklySessions ? '未設定每週次數。' : includesHistory
+              ? `這週含本期計畫開始前的紀錄。完成度按目前每週 ${plan.weeklySessions} 次回算，僅供比較。`
+              : `每週安排 ${plan.weeklySessions} 次。`}
             {week.change === null ? '前一週同期沒有紀錄可比較。' : week.change === 0 ? '運動時間與前一週同期相同。'
               : `比前一週同期${week.change > 0 ? '多' : '少'} ${Math.abs(week.change)} 分鐘。`}
           </p>
@@ -506,7 +513,7 @@ export function FamilyWeekly({ snapshot }: { snapshot: DemoSnapshot }) {
                   </div>
                   <div className="family-report__duration">
                     <strong>{item.durationMinutes} 分鐘</strong>
-                    <small>目標 {item.targetMinutes} 分鐘</small>
+                    {plan && item.date >= plan.startDate && <small>目標 {item.targetMinutes} 分鐘</small>}
                   </div>
                   {item.stoppedEarly && <p>提早結束</p>}
                   {item.missingMinutes > 0 && <p>{gapPhrase(item) ?? `心跳缺測 ${item.missingMinutes} 分鐘`}</p>}

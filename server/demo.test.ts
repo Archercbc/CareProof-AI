@@ -271,6 +271,69 @@ test('家屬協助提醒需另獲長輩同意，撤回、重新邀請與到期�
   await elder.request(route, { linkId: renewed.id, enabled: true }, 404);
 });
 
+test('舊邀請或連結的接收人不在照護目錄時，長輩仍可關閉提醒權限與撤回分享', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const linkId = (await family.relationships()).links[0].id;
+  const previous = (await family.request<{ reminders: Reminder[] }>('/family/reminders')).reminders;
+  await api.db.exec(`insert into access_invitations
+    (case_id, id, seq, account_id, days, issued_at, expires_at, status, code_digest)
+    values ('CP-001', 'invalid', 1, 'elder', 7, '2026-11-01', '2026-11-08', 'pending', 'invalid');
+    insert into access_links (case_id, id, seq, account_id, scopes, granted_at, expires_at, notifications)
+    values ('CP-001', 'invalid', 99, 'elder', '{}', '2026-11-01', '2026-11-08', false)`);
+  assert.deepEqual((await elder.relationships()).invitations, []);
+  await elder.request('/relationships/reminders', { linkId, enabled: false });
+  await family.request('/family/reminders', undefined, 403);
+  await family.request('/family/reminders', { previous, reminders: [] }, 403);
+  await elder.request('/relationships/revoke', { linkId });
+  await family.request('/demo', undefined, 403);
+});
+
+test('授權期限無法解析時，家屬不能查看、修改或取得提醒權限', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const linkId = (await family.relationships()).links[0].id;
+  await api.db.exec("update access_links set expires_at = 'invalid' where account_id = 'family'");
+  await family.request('/family/reminders', undefined, 403);
+  await family.request('/family/reminders', { previous: [], reminders: [] }, 403);
+  await elder.request('/relationships/reminders', { linkId, enabled: true }, 404);
+});
+
+test('換綁或變更角色會撤銷提醒管理，改回原帳號也不會自動恢復', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const path = '/family/reminders';
+  const previous = (await family.request<{ reminders: Reminder[] }>(path)).reminders;
+  const grant = async () => {
+    const link = (await elder.relationships()).links.find((item) => item.account.id === 'family')!;
+    assert.deepEqual(link.scopes, ['exercise-summary', 'care-status']);
+    await elder.request('/relationships/reminders', { linkId: link.id, enabled: true });
+    await family.request(path);
+  };
+  const newUser = '00000000-0000-4000-8000-000000000099';
+  const oldLink = (await family.relationships()).links[0];
+  await api.db.query("update profiles set auth_user_id = $1 where id = 'family'", [newUser]);
+  await family.request(path, undefined, 401);
+  await api.json(path, undefined, 403, bearer('test:' + newUser));
+  await api.json(path, { previous, reminders: [] }, 403, bearer('test:' + newUser));
+  await elder.request('/relationships/reminders', { linkId: oldLink.id, enabled: true }, 404);
+  await api.db.query("update profiles set auth_user_id = $1 where id = 'family'", [authUserOf('family')]);
+  await family.request(path, undefined, 403);
+  await grant();
+  await api.db.exec("update profiles set role = 'care' where id = 'family'; update profiles set role = 'family' where id = 'family'");
+  await family.request(path, undefined, 403);
+  await grant();
+  await api.db.query("update profiles set auth_user_id = $1 where id = 'elder'", [newUser]);
+  await family.request(path, undefined, 403);
+  await api.db.query("update profiles set auth_user_id = $1 where id = 'elder'", [authUserOf('elder')]);
+  await family.request(path, undefined, 403);
+  await grant();
+  assert.deepEqual((await elder.request<{ reminders: Reminder[] }>('/reminders')).reminders, previous);
+});
+
 test('家屬協助提醒在交易開始前被取消，舊畫面不能再改動長輩的時程', async (t) => {
   const hook = beforeNextTransaction(await openTestDb(t));
   const api = await fixture(t, undefined, hook.db);
@@ -782,6 +845,32 @@ test('保留運動時間與心率缺口，教練可查逐分鐘資料', async (t
   assert(stop && stopped?.stoppedEarly && snapshot.plan);
   assert((stopped.peakBpm ?? 0) > snapshot.plan.bpmCeiling);
   assert.deepEqual(new Set(snapshot.intake.map(({ check }) => check)), new Set(['complete', 'gap', 'time-mismatch', 'duplicate', 'unknown-source']));
+});
+
+test('協助提醒不會額外開放運動週報或照護進度，混合兩類資訊的摘要需要兩項授權', async (t) => {
+  const api = await fixture(t);
+  const family = await api.login('family');
+  const elder = await api.login('elder');
+  await elder.action({ role: 'elder', action: 'report', note });
+  await api.db.exec("update access_links set scopes = '{care-status,reminder-manage}' where account_id = 'family'");
+  await family.request('/family/reminders');
+  const careOnly = await family.snapshot();
+  assert.equal(careOnly.task?.status, 'pending');
+  assert.equal(careOnly.familyReportThrough, '');
+  assert.equal(careOnly.scenarioSessionId, '');
+  assert.equal(careOnly.versionSessionId, '');
+  assert.equal(careOnly.plan, null);
+  assert.deepEqual(careOnly.sessions, []);
+  assert.deepEqual(careOnly.intake, []);
+  assert.deepEqual(careOnly.agentLog, []);
+  assert.deepEqual(careOnly.alerts, []);
+  await api.db.exec("update access_links set scopes = '{exercise-summary,reminder-manage}' where account_id = 'family'");
+  const exerciseOnly = await family.snapshot();
+  assert.equal(exerciseOnly.sessions.length, 24);
+  assert.equal(exerciseOnly.task, null);
+  assert.deepEqual(exerciseOnly.agentLog, []);
+  assert.deepEqual(exerciseOnly.alerts, []);
+  assert.doesNotMatch(JSON.stringify(exerciseOnly), /打電話關心|已電話關懷/);
 });
 
 test('家屬只收到運動與接續摘要，接收求助通知取決於本人選擇', async (t) => {
@@ -1453,7 +1542,7 @@ test('居服員動作：交易開始前連結被撤回，交易內再查一次�
 
 test('守衛：app.ts 寫入個案資料只經過 demo 與 access，addReview 只出現在 withCase 的 callback 內', async () => {
   const source = await readFile(fileURLToPath(new URL('./app.ts', import.meta.url)), 'utf8');
-  const writers = /\b(addReview|insertLink|insertInvite|setLinkRevoked|setLinkNotifications|setInviteStatus|saveDemo|resetDemo|seedDemo|seedAccess)\s*\(/g;
+  const writers = /\b(addReview|insertLink|insertInvite|setLinkRevoked|setLinkNotifications|setLinkScopes|setInviteStatus|saveDemo|resetDemo|seedDemo|seedDemoIn|seedAccess|seedAccessIn)\s*\(/g;
   const inside = (start: number, from: number) => {
     // 從 demo.withCase( 的左括號起算，找到配對的右括號
     let depth = 0;

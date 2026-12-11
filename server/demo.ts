@@ -207,6 +207,7 @@ const sessions = [
 ];
 
 const plan: ExercisePlan = {
+  startDate: '2026-11-02',
   weeklySessions: 4,
   minutesPerSession: 20,
   metsLow: 2.5,
@@ -355,7 +356,7 @@ function makeCaseSeeds(): CaseSeed[] {
     const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19' });
     return {
       person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
-      plan: { ...plan, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
+      plan: { ...plan, startDate: first.date, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
       baselines: [], alerts: [], intake: [], agentLog: [], description: '匯入居家運動示範紀錄',
     };
   });
@@ -582,9 +583,14 @@ export type Demo = {
 
 export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSeeds[0]): DemoSnapshot {
   const { person, plan, baselines, alerts, intake } = seed;
+  // 只用居服員登錄場次的運動日期推進週報，種子中的預設回訪不會提前推進日期。
+  const logged = new Set(state.extraIntake.map(({ sessionId }) => sessionId));
+  const familyReportThrough = state.sessions.reduce((latest, { id, date }) =>
+    logged.has(id) && date > latest ? date : latest, seed.scenario.date);
   return {
     person,
     scenarioSessionId: state.focusSessionId ?? seed.scenario.id,
+    familyReportThrough,
     versionSessionId: seed.scenario.id,
     followUpSessionId: seed.followUp.id,
     sessions: state.sessions,

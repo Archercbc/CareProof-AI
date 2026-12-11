@@ -24,12 +24,16 @@ function elderChart(session: Session): Session {
 
 export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | null, reviews: Review[]): AuthorizedSnapshot {
   const scopes = new Set(link?.scopes);
-  const clinicalHistory = scopes.has('version-verify');
-  const workflow = scopes.has('care-workflow');
+  const family = !owner && link?.account.role === 'family';
+  const exercise = !family || scopes.has('exercise-summary');
+  const clinicalHistory = !family && scopes.has('version-verify');
+  const workflow = !family && scopes.has('care-workflow');
   const basicStatus = scopes.has('care-status');
-  const detail = scopes.has('exercise-detail');
-  const history = scopes.has('care-history');
-  const visibleSessions = detail
+  // 家屬的 Agent 紀錄與警示可能同時包含運動和照護資訊，須具備兩項授權。
+  const combined = !family || (exercise && basicStatus);
+  const detail = !family && scopes.has('exercise-detail');
+  const history = !family && scopes.has('care-history');
+  const visibleSessions = !exercise ? [] : detail
     ? snapshot.sessions
     : owner
       ? snapshot.sessions.map(elderChart)
@@ -38,22 +42,23 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
 
   return {
     person: snapshot.person,
-    scenarioSessionId: snapshot.scenarioSessionId,
-    versionSessionId: snapshot.versionSessionId,
+    scenarioSessionId: exercise ? snapshot.scenarioSessionId : '',
+    familyReportThrough: exercise ? snapshot.familyReportThrough : '',
+    versionSessionId: exercise ? snapshot.versionSessionId : '',
     followUpSessionId: owner || workflow || detail ? snapshot.followUpSessionId : '',
     sessions: visibleSessions,
-    plan: snapshot.plan,
+    plan: exercise ? snapshot.plan : null,
     baselines: owner || detail ? snapshot.baselines : [],
-    alerts: snapshot.alerts.map((alert) => owner || workflow || detail || history ? alert : { ...alert, rule: '', detail: '' }),
-    intake: snapshot.intake,
-    agentLog: workflow || history ? snapshot.agentLog : snapshot.agentLog.filter(({ agent }) => agent === agentRole),
+    alerts: !combined ? [] : snapshot.alerts.map((alert) => owner || workflow || detail || history ? alert : { ...alert, rule: '', detail: '' }),
+    intake: exercise ? snapshot.intake : [],
+    agentLog: !combined ? [] : workflow || history ? snapshot.agentLog : snapshot.agentLog.filter(({ agent }) => agent === agentRole),
     task: owner || workflow ? snapshot.task : basicStatus && snapshot.task
       ? { id: '', status: snapshot.task.status, report: '', owner: '', due: '' }
       : null,
     help: owner || workflow ? snapshot.help : link?.notifications && snapshot.help
       ? { status: snapshot.help.status, recipient: '' }
       : null,
-    timeline: scopes.has('care-history') ? snapshot.timeline : [],
+    timeline: history ? snapshot.timeline : [],
     versions: clinicalHistory ? snapshot.versions : [],
     ...(clinicalHistory ? { reviews } : {}),
   };

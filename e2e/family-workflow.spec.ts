@@ -1,5 +1,42 @@
 import { expect, test } from '@playwright/test';
-import { mainNav, signIn } from './helpers';
+import type { DemoSnapshot } from '../shared/demo.js';
+import { mainNav, openCase, signIn } from './helpers';
+
+test('同一天先登下午再補登早上，最近運動、缺測與週報都以實際時間排序', async ({ page }) => {
+  await page.route('**/api/demo', async (route) => {
+    const data = await (await route.fetch()).json() as DemoSnapshot;
+    const base = data.sessions.find(({ id }) => id === data.scenarioSessionId)!;
+    const date = '2026-12-08';
+    data.sessions.unshift(
+      { ...base, id: 'am', date, time: '07:15', durationMinutes: 13, gap: null, missingMinutes: 0 },
+      { ...base, id: 'pm', date, time: '16:15', durationMinutes: 38, missingMinutes: 38 },
+    );
+    data.scenarioSessionId = 'am';
+    data.familyReportThrough = date;
+    await route.fulfill({ json: data });
+  });
+  await signIn(page, 'family');
+  await expect(page.locator('.family-hero__sub')).toContainText(/最近一次是.*38 分鐘/);
+  await expect(page.getByText(/這場 38 分鐘沒收到心跳/)).toBeVisible();
+  await Promise.all([
+    page.waitForResponse('**/api/demo'),
+    mainNav(page).getByRole('button', { name: '本週報告' }).click(),
+  ]);
+  await expect(page.locator('.family-report__facts')).toContainText('51 分鐘');
+  await expect(page.locator('.family-report__activity li').first()).toContainText('16:15');
+});
+
+test('教練查看跨期紀錄時，計畫前的週次保留運動量且不套用目前目標', async ({ page }) => {
+  await signIn(page, 'coach');
+  await openCase(page, '王奶奶');
+  await mainNav(page).getByRole('button', { name: '趨勢與負荷' }).click();
+  const columns = page.locator('.dose-chart__col');
+  const old = columns.filter({ hasText: '10/19' });
+  await expect(old).toContainText('4 次・53 分');
+  await expect(old).toContainText('計畫前');
+  await expect(old.locator('.dose-chart__target')).toHaveCount(0);
+  await expect(columns.filter({ hasText: '11/02' })).toContainText('4 / 4 次');
+});
 
 test('家屬回看歷史週報，數字、場次和 Agent 資料說明會一起切換', async ({ page }) => {
   await signIn(page, 'family');

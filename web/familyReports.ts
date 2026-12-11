@@ -1,5 +1,5 @@
 import type { DemoSnapshot, Session } from '../shared/demo.js';
-import { weekStart, weekSummary } from './sessionAnalytics.js';
+import { latestFirst, weekStart, weekSummary } from './sessionAnalytics.js';
 
 function offsetDate(date: string, days: number) {
   const day = new Date(`${date}T00:00:00Z`);
@@ -8,8 +8,8 @@ function offsetDate(date: string, days: number) {
 }
 
 export function familyReports(snapshot: DemoSnapshot) {
-  const today = snapshot.sessions.find(({ id }) => id === snapshot.scenarioSessionId)?.date;
-  if (!today) return [];
+  const today = snapshot.familyReportThrough;
+  if (!today || !snapshot.sessions.some(({ date }) => date === today)) return [];
 
   // 趨勢保留最近六個日曆週的空週，更早有紀錄的週仍可從日期選單開啟。
   const current = weekStart(today);
@@ -34,7 +34,7 @@ export function familyReports(snapshot: DemoSnapshot) {
     const note = notes.find(({ time }) => inWeek(time));
     const alerts = snapshot.alerts.filter(({ time, sessionId }) => inWeek(time) && ids.has(sessionId))
       .map(({ id, time, title, resolution }) => ({ id, date: time.slice(0, 10), title, resolution }));
-    const sessions = week.sessions.sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time))
+    const sessions = latestFirst(week.sessions)
       .map(({ id, date, time, equipment, durationMinutes, targetMinutes, missingMinutes, gap, stoppedEarly }) =>
         ({ id, date, time, equipment, durationMinutes, targetMinutes, missingMinutes, gap, stoppedEarly }));
 
@@ -45,8 +45,8 @@ export function familyReports(snapshot: DemoSnapshot) {
       change: week.count && prior.count ? week.minutes - prior.minutes : null,
       missingMinutes: sessions.reduce((sum, session) => sum + session.missingMinutes, 0),
       agent: note && { date: note.time.slice(0, 10), title: note.title, detail: note.detail },
-      // 配戴待辦是目前狀態，沒有歷史快照，僅放在含有原始照護場次的本週。
-      taskStatus: start === current && ids.has(snapshot.versionSessionId) ? snapshot.task?.status : undefined,
+      // 配戴待辦只有最新狀態，跨週仍顯示在本週，不回填歷史週報。
+      taskStatus: start === current ? snapshot.task?.status : undefined,
     };
   });
 }

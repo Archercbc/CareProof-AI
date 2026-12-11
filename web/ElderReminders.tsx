@@ -90,8 +90,17 @@ function PhoneControls({ publicKey }: { publicKey: string | null }) {
   );
 }
 
-function Schedule({ reminders, onSave, family = false }: {
+function RetryAccess({ onRetry }: { onRetry: () => void }) {
+  return (
+    <p role="alert">暫時無法確認協助權限，請重新讀取後再儲存。
+      <button type="button" className="button button--outline" onClick={onRetry}>重新讀取</button>
+    </p>
+  );
+}
+
+function Schedule({ reminders, onSave, family = false, retryAccess }: {
   reminders: Reminder[]; onSave: (next: Reminder[], previous: Reminder[]) => Promise<void>; family?: boolean;
+  retryAccess?: () => void;
 }) {
   const [editing, setEditing] = useState<Reminder & { previous: Reminder[] }>();
   const [time, setTime] = useState('');
@@ -108,7 +117,7 @@ function Schedule({ reminders, onSave, family = false }: {
   }
 
   async function save(remove = false) {
-    if (!editing || busy) return;
+    if (!editing || busy || retryAccess) return;
     const next = editing.previous.filter((item) => item.kind !== editing.kind || item.time !== editing.time);
     if (!remove) next.push({ kind: editing.kind, time });
     setBusy(true);
@@ -137,9 +146,9 @@ function Schedule({ reminders, onSave, family = false }: {
               {!items.length && <span>尚未設定</span>}
               {items.map((item) => (
                 <button key={item.time} className="button reminder-time" aria-label={'修改' + label + '時間 ' + item.time}
-                  onClick={() => edit(item)}>{item.time}<Icon name="chevron" size={17} /></button>
+                  disabled={!!retryAccess} onClick={() => edit(item)}>{item.time}<Icon name="chevron" size={17} /></button>
               ))}
-              <button className="button button--outline" aria-label={'新增' + label + '時間'} disabled={reminders.length >= reminderLimit}
+              <button className="button button--outline" aria-label={'新增' + label + '時間'} disabled={!!retryAccess || reminders.length >= reminderLimit}
                 onClick={() => edit({ kind, time: '' })}>＋ 新增時間</button>
             </div>
           </div>
@@ -151,11 +160,12 @@ function Schedule({ reminders, onSave, family = false }: {
           <h2 id="time-editor-title">{editing?.time ? '修改' : '新增'}{editing && reminderCopy[editing.kind].label}時間</h2>
           {editing?.kind === 'medication' && <p>{medicationHint}</p>}
           <label>提醒時間<input type="time" required value={time} onChange={(event) => setTime(event.target.value)} /></label>
+          {retryAccess && <RetryAccess onRetry={retryAccess} />}
           {error && <p role="alert">{error}</p>}
           <div className="section-actions">
-            <button type="submit" className="button button--primary" disabled={!time || busy}>儲存</button>
+            <button type="submit" className="button button--primary" disabled={!time || busy || !!retryAccess}>儲存</button>
             <button type="button" className="button button--outline" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
-            {editing?.time && <button type="button" className="button button--danger" disabled={busy} onClick={() => void save(true)}>移除這個時間</button>}
+            {editing?.time && <button type="button" className="button button--danger" disabled={busy || !!retryAccess} onClick={() => void save(true)}>移除這個時間</button>}
           </div>
         </form>
       </dialog>
@@ -163,7 +173,11 @@ function Schedule({ reminders, onSave, family = false }: {
   );
 }
 
-function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenied?: () => void) {
+function sameReminders(a: Reminder[], b: Reminder[]) {
+  return a.length === b.length && a.every(({ kind, time }, i) => kind === b[i].kind && time === b[i].time);
+}
+
+function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenied?: () => void, enabled = true) {
   const [settings, setSettings] = useState<T>();
   const [error, setError] = useState('');
   const [synced, setSynced] = useState(false);
@@ -171,6 +185,7 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
   const version = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     async function refresh() {
       if (document.hidden) return;
@@ -183,8 +198,11 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
         setSynced(false);
       } catch (problem) {
         if (controller.signal.aborted) return;
-        if (problem instanceof RequestError && problem.status === 403 && onDenied) onDenied();
-        else if (version.current === current) {
+        if (problem instanceof RequestError && problem.status === 403) {
+          setSettings(undefined);
+          onDenied?.();
+        }
+        if (version.current === current) {
           setSynced(false);
           setError(problemText(problem));
         }
@@ -200,7 +218,7 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
     };
-  }, [path, onDenied, reload]);
+  }, [path, onDenied, reload, enabled]);
 
   function retry() {
     setReload((count) => count + 1);
@@ -211,16 +229,26 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
     setSynced(false);
     try {
       const saved = await post<{ reminders: Reminder[] }>(path, { reminders, previous });
-      // 儲存期間若又讀過設定，兩次回應的先後無法判斷哪份較新。保留畫面並重新確認。
-      if (current !== version.current) {
+      const overlap = current !== version.current;
+      if (overlap) {
+        // 讓尚未回來的舊讀取失效，並在儲存完成後再讀一次。
+        ++version.current;
         retry();
-        return;
       }
-      setSettings((value) => value && { ...value, reminders: saved.reminders });
+      setSettings((value) => {
+        if (!value) return value;
+        // 只有儲存期間已套用、且內容不同於編輯前的設定，才可能比儲存結果更新。
+        if (value !== settings && !sameReminders(value.reminders, previous)) return value;
+        return { ...value, reminders: saved.reminders };
+      });
       setError('');
-      setSynced(true);
+      setSynced(!overlap);
     } catch (problem) {
-      if (problem instanceof RequestError && problem.status === 403) onDenied?.();
+      if (problem instanceof RequestError && problem.status === 403) {
+        setSettings(undefined);
+        setError(problemText(problem));
+        onDenied?.();
+      }
       if (problem instanceof RequestError && problem.status === 409) retry();
       throw problem;
     }
@@ -229,36 +257,35 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
   return { settings, error, synced, retry, save };
 }
 
-function FamilySchedule({ personName, onDenied, onRetry }: {
-  personName: string; onDenied: () => void; onRetry: () => void;
+function FamilySchedule({ personName, allowed, onDenied, onRetry }: {
+  personName: string; allowed: boolean; onDenied: () => void; onRetry: () => void;
 }) {
-  const { settings, error, synced, retry, save } = useReminders('/api/family/reminders', onDenied);
+  const { settings, error, synced, retry, save } = useReminders('/api/family/reminders', onDenied, allowed);
   return (
     <>
-      {error && <div role="alert">{error} <button className="button button--outline" onClick={() => { onRetry(); retry(); }}>重新讀取</button></div>}
-      {!settings && !error && <p role="status">正在讀取提醒…</p>}
-      {settings && (
-        <>
-          <div className="callout family-reminder-sync" role="status">
-            <Icon name={synced ? 'check' : 'info'} size={22} />
-            {synced ? `已儲存，提醒時間已同步到${personName}的帳號。` : `儲存後，提醒時間會同步到${personName}的帳號，可在「我的提醒」查看。`}
-          </div>
-          <Schedule reminders={settings.reminders} onSave={save} family />
-        </>
+      {!allowed && <RetryAccess onRetry={onRetry} />}
+      {allowed && error && <div role="alert">{error} <button className="button button--outline" onClick={() => { onRetry(); retry(); }}>重新讀取</button></div>}
+      {allowed && !settings && !error && <p role="status">正在讀取提醒…</p>}
+      {allowed && settings && (
+        <div className="callout family-reminder-sync" role="status">
+          <Icon name={synced ? 'check' : 'info'} size={22} />
+          {synced ? `已儲存，提醒時間已同步到${personName}的帳號。` : `儲存後，提醒時間會同步到${personName}的帳號，可在「我的提醒」查看。`}
+        </div>
       )}
+      {settings && <Schedule reminders={settings.reminders} onSave={save} family retryAccess={allowed ? undefined : onRetry} />}
     </>
   );
 }
 
 export function FamilyReminders({ personName, allowed, onRetry }: {
-  personName: string; allowed: boolean; onRetry: () => void;
+  personName: string; allowed: boolean | undefined; onRetry: () => void;
 }) {
   const [denied, setDenied] = useState(false);
   const deny = useCallback(() => setDenied(true), []);
   return (
     <div className="dashboard-stack elder-reminders">
       <header className="suite-heading"><h1>幫{personName}設定提醒</h1></header>
-      {!allowed || denied ? (
+      {allowed === false || denied ? (
         <section className="card access-welcome">
           <span className="section-mark"><Icon name="shield" size={28} /></span>
           <h2>需要長輩同意</h2>
@@ -266,7 +293,7 @@ export function FamilyReminders({ personName, allowed, onRetry }: {
           <button type="button" className="button button--primary" onClick={() => { onRetry(); setDenied(false); }}>重新讀取</button>
         </section>
       ) : (
-        <FamilySchedule personName={personName} onDenied={deny} onRetry={onRetry} />
+        <FamilySchedule personName={personName} allowed={!!allowed} onDenied={deny} onRetry={onRetry} />
       )}
     </div>
   );
@@ -275,7 +302,7 @@ export function FamilyReminders({ personName, allowed, onRetry }: {
 export function ElderReminders({ page, onOpen }: { page: PageId; onOpen: () => void }) {
   const { settings, error, retry, save } = useReminders<ReminderSettings>('/api/reminders');
   const [now, setNow] = useState(() => Date.now());
-  const [dismissed, setDismissed] = useState<number>();
+  const [dismissed, setDismissed] = useState<{ minute: number; kinds: Reminder['kind'][] }>();
   const [preview, setPreview] = useState(false);
 
   useEffect(() => {
@@ -293,7 +320,8 @@ export function ElderReminders({ page, onOpen }: { page: PageId; onOpen: () => v
   const reminders = settings?.reminders ?? [];
   const today = reminders.find((item) => item.time > time);
   const next = today ?? reminders[0];
-  const due = dismissed === minute ? [] : reminders.filter((item) => item.time === time);
+  const acknowledged = dismissed?.minute === minute ? dismissed.kinds : [];
+  const due = reminders.filter((item) => item.time === time && !acknowledged.includes(item.kind));
   const previewOnly = preview && !due.length;
   const alerts = previewOnly ? [{ kind: 'water' as const, time }] : due;
 
@@ -307,7 +335,10 @@ export function ElderReminders({ page, onOpen }: { page: PageId; onOpen: () => v
               <div><strong>{previewOnly ? '預覽' : time} · {reminderCopy[kind].title}</strong><p>{reminderCopy[kind].body}</p></div>
             </div>
           ))}
-          <button className="button button--primary" onClick={() => { setPreview(false); if (!previewOnly) setDismissed(minute); }}>我知道了</button>
+          <button className="button button--primary" onClick={() => {
+            setPreview(false);
+            if (!previewOnly) setDismissed({ minute, kinds: [...acknowledged, ...due.map((item) => item.kind)] });
+          }}>我知道了</button>
         </div>
       )}
       {page === 'elder-today' && (

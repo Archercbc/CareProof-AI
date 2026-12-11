@@ -8,6 +8,11 @@ const terms = [7, 30, 90] as const;
 const dateFormat = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeZone: 'Asia/Taipei' });
 const roleFor = (account: Account) => roles.find((entry) => entry.value === account.role)!;
 
+function sharingDate(value: string) {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? dateFormat.format(time) : '日期不明';
+}
+
 function Scopes({ scopes }: { scopes: Link['scopes'] }) {
   return <ul className="scope-list">{scopes.map((scope) => <li key={scope}><Icon name="check" size={14} />{scopeLabels[scope]}</li>)}</ul>;
 }
@@ -37,7 +42,7 @@ function PersonCard({ link, editable, subjectName, onRevoke, onReminderAccess, b
         </label>
       )}
       <div className="team-person__foot">
-        <span>{link.status === 'revoked' && link.revokedAt ? '撤回於 ' + dateFormat.format(new Date(link.revokedAt)) : '授權至 ' + dateFormat.format(new Date(link.expiresAt))}</span>
+        <span>{link.status === 'revoked' && link.revokedAt ? '撤回於 ' + sharingDate(link.revokedAt) : '授權至 ' + sharingDate(link.expiresAt)}</span>
         {editable && link.status === 'active' && <button className="text-button text-button--danger" type="button" onClick={onRevoke}>撤回授權</button>}
       </div>
     </article>

@@ -1,9 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { planSummary } from '../web/sessionAnalytics.js';
 import { seedDemo } from './db/demo-store.js';
 import { openTestDb } from './db/testing.js';
-import { createDemo, initialState, snapshot } from './demo.js';
+import { createDemo, demoCaseSeeds, initialState, snapshot } from './demo.js';
 import { seedCase } from './setup/seed.js';
+
+test('醫療本期只統計計畫生效後的場次，舊紀錄保留，其他個案沿用自己的週次', () => {
+  const demo = snapshot(initialState());
+  assert.equal(demo.plan?.startDate, '2026-11-02');
+  const current = planSummary(demo.sessions, demo.plan);
+  assert.deepEqual([current.sessions.length, current.weeks, current.targetSessions, current.percent], [13, 3, 12, 108]);
+  assert.equal(current.sessions.filter(({ missingMinutes }) => missingMinutes).length, 2);
+  const manual = { ...demo.sessions[0], id: 'manual', samples: [{ ...demo.sessions[0].samples[0], bpm: 182 }] };
+  const withManual = planSummary([...demo.sessions, manual], demo.plan);
+  assert.deepEqual(withManual.overCeiling, { readings: 3, sessions: 2 });
+  assert.equal(planSummary(demo.sessions.filter(({ date }) => date <= '2026-11-17'), demo.plan).weeks, 3);
+  assert.equal(demo.sessions.length, 24);
+  for (const seed of demoCaseSeeds.slice(1)) {
+    const summary = planSummary(seed.sessions, seed.plan);
+    assert.deepEqual([summary.sessions.length, summary.weeks, summary.targetSessions, summary.percent], [2, 1, 4, 50]);
+  }
+});
+
+test('本期分母涵蓋沒有登錄的日曆週，無本期紀錄或安排時不推算完成率', () => {
+  const { sessions, plan } = snapshot(initialState());
+  assert(plan?.startDate);
+  const later = { ...sessions[0], id: 'later', date: '2026-12-08' };
+  const summary = planSummary([later, ...sessions], plan);
+  assert.deepEqual([summary.sessions.length, summary.weeks, summary.targetSessions, summary.percent], [14, 6, 24, 58]);
+  assert.equal(planSummary(sessions.filter(({ date }) => date < plan.startDate), plan).percent, null);
+  assert.equal(planSummary(sessions, null).percent, null);
+});
 
 test('王奶奶的六週運動量按週一分組，家屬摘要截至情境日，不預先計入回訪', () => {
   const demo = snapshot(initialState());

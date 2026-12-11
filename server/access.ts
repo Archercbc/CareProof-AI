@@ -81,15 +81,20 @@ export function hasScope(link: Link | null, scope: AccessScope) {
 
 /** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
 export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[], newCase = false): Promise<Link[]> {
+  let allowReminder = false;
+  if (newCase && caseId === defaultCaseId) {
+    // 兩人都必須是內建示範身分，並鎖到授權寫入完成，避免中途換綁。
+    const pair = await db.query<{ id: string; role: string; auth_user_id: string }>(
+      "select id, role, auth_user_id from profiles where id in ($1, 'family') for share", [ownerId]);
+    allowReminder = pair.length === 2 && pair.every((row) => demoProfiles.some((profile) =>
+      profile.id === row.id && profile.role === row.role && profile.authUserId === row.auth_user_id));
+  }
   const directory = await readDirectory(db);
   return directory.accounts
     .filter(({ id, role }) => accountIds ? accountIds.includes(id) : role !== 'medical')
     .map((account) => {
       const link = makeLink(account, caseId, now, 30, false);
-      // 只有新建的王奶奶示範個案預設開放給示範家屬，不改既有分享範圍。
-      if (newCase && caseId === defaultCaseId && account.id === 'family' && account.role === 'family') {
-        link.scopes.push('reminder-manage');
-      }
+      if (allowReminder && account.id === 'family') link.scopes.push('reminder-manage');
       return link;
     });
 }
@@ -117,12 +122,12 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
 
   function linkStatus(link: Link): Link['status'] {
     if (link.revokedAt) return 'revoked';
-    return Date.parse(link.expiresAt) <= now() ? 'expired' : 'active';
+    return Date.parse(link.expiresAt) > now() ? 'active' : 'expired';
   }
 
   function inviteStatus(invite: StoredInvite): Invite['status'] {
     if (invite.status !== 'pending') return invite.status;
-    return Date.parse(invite.expiresAt) <= now() ? 'expired' : 'pending';
+    return Date.parse(invite.expiresAt) > now() ? 'pending' : 'expired';
   }
 
   function findActiveLink(links: Link[], directory: Directory, accountId: string) {
@@ -238,7 +243,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       const link = links.find((item) => item.id === linkId && item.caseId === caseId);
       if (link && linkStatus(link) === 'active') {
         link.revokedAt = new Date(now()).toISOString();
-        await setLinkRevoked(tx, caseId, link.id, link.revokedAt);
+        if (!await setLinkRevoked(tx, caseId, link.id, link.revokedAt)) {
+          throw new DemoError(404, '授權已變更，請重新確認。');
+        }
         return buildView(links, invitations, account, directory);
       }
       const invite = invitations.find((item) => item.id === linkId && item.caseId === caseId);
@@ -263,7 +270,8 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       }
       link.scopes = link.scopes.filter((scope) => scope !== 'reminder-manage');
       if (enabled) link.scopes.push('reminder-manage');
-      await setLinkScopes(tx, caseId, link);
+      // 換綁或變更角色會同時換掉連結識別碼，舊畫面的同意不能套用到新身分。
+      if (!await setLinkScopes(tx, caseId, link)) throw new DemoError(404, '家屬帳號已變更，請重新確認。');
       return buildView(links, invitations, account, directory);
     });
   }
@@ -290,7 +298,9 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       if (account.role !== 'family' || !link) {
         throw new DemoError(403, '家屬可在個案分享授權有效時設定通知。');
       }
-      await setLinkNotifications(tx, caseId, link.id, enabled);
+      if (!await setLinkNotifications(tx, caseId, link.id, enabled)) {
+        throw new DemoError(404, '授權已變更，請重新確認。');
+      }
       link.notifications = enabled;
       return buildView(links, invitations, account, directory);
     });

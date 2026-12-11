@@ -174,7 +174,8 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const [page, setPage] = useState<PageId>(rolePages[role][0].id);
   const [caseState, setCaseState] = useState<CaseState>('loading');
   const [snapshot, setSnapshot] = useState<AuthorizedSnapshot>();
-  const [team, setTeam] = useState<RelationshipView>();
+  // null 表示明確拒絕，undefined 表示尚未取得或暫時無法確認。
+  const [team, setTeam] = useState<RelationshipView | null>();
   const [chatOpen, setChatOpen] = useState(false);
   const [pickedSessionId, setPickedSessionId] = useState<string>();
   const [openReport, setOpenReport] = useState(false);
@@ -229,12 +230,23 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       if (caseId && mounted.current && handleAccessError(problem)) ++sequence.current;
       throw problem;
     }
+    // 關係查詢一有結果就更新權限，避免個案資料讀取較慢時仍能編輯。
+    async function loadTeam() {
+      try {
+        const view = await request<RelationshipView>(casePath('/api/relationships', caseId));
+        if (turn === sequence.current) setTeam(view);
+      } catch (problem) {
+        if (turn === sequence.current) {
+          setTeam(problem instanceof RequestError && [401, 403].includes(problem.status) ? null : undefined);
+        }
+        checkAccess(problem);
+      }
+    }
     const [data, relationships] = await Promise.allSettled([
       request<AuthorizedSnapshot>(casePath('/api/demo', caseId)).catch(checkAccess),
-      request<RelationshipView>(casePath('/api/relationships', caseId)).catch(checkAccess),
+      loadTeam(),
     ]);
     if (turn !== sequence.current) return;
-    setTeam(relationships.status === 'fulfilled' ? relationships.value : undefined);
     if (data.status === 'fulfilled') {
       setSnapshot(data.value);
       setCaseState('ready');
@@ -326,6 +338,8 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   }
 
   const session = snapshot?.sessions.find((item) => item.id === snapshot.scenarioSessionId);
+  const keepFamilyEditor = page === 'family-reminders' && caseState === 'failed' && !!snapshot;
+  const mayManage = team !== null && team?.links.some((link) => link.status === 'active' && link.scopes.includes('reminder-manage'));
   const medicalId = pickedSessionId && snapshot?.sessions.some((item) => item.id === pickedSessionId)
     ? pickedSessionId
     : snapshot?.versionSessionId;
@@ -346,7 +360,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
       case 'family-overview': return <FamilyOverview snapshot={snapshot} session={session} notifications={team?.links.some((link) => link.status === 'active' && link.notifications) ?? false} onOpenTeam={() => move('team')} />;
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
       case 'family-reminders': return <FamilyReminders personName={snapshot.person.name}
-        allowed={team?.links.some((link) => link.status === 'active' && link.scopes.includes('reminder-manage')) ?? false}
+        allowed={keepFamilyEditor && mayManage !== false ? undefined : mayManage}
         onRetry={() => void loadWorkspace()} />;
       case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
@@ -410,10 +424,10 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
             </section>
           )}
           {page !== 'team' && caseState === 'loading' && <SkeletonPage />}
-          {page !== 'team' && caseState === 'failed' && (
+          {page !== 'team' && caseState === 'failed' && !keepFamilyEditor && (
             <div className="card empty-state"><p role="status">目前無法載入照護紀錄。</p><button className="button button--outline" type="button" onClick={() => void loadWorkspace()}>重新載入</button></div>
           )}
-          {page !== 'team' && caseState === 'ready' && renderPage()}
+          {page !== 'team' && (caseState === 'ready' || keepFamilyEditor) && renderPage()}
         </div>
       </main>
       {friendly && caseState === 'ready' && session && (
