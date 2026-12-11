@@ -121,6 +121,13 @@ async function connect(elder: Client, other: Client, notifications = false) {
   return other.request<RelationshipView>('/relationships/accept', { code, notifications });
 }
 
+// 種子已把醫療人員掛上王奶奶；要重測邀請時先撤回這筆
+async function revokeActive(elder: Client, accountId: string) {
+  const link = (await elder.relationships()).links.find((item) => item.account.id === accountId && item.status === 'active');
+  assert(link);
+  await elder.request('/relationships/revoke', { linkId: link.id });
+}
+
 test('沒帶 token、格式不對、token 無效、token 有效但 profiles 沒有這個人，都拿不到帳號也讀不到個案；有效 token 拿到對的帳號', async (t) => {
   const api = await fixture(t);
   const elderToken = 'test:' + authUserOf('elder');
@@ -498,20 +505,22 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   const elder = await api.login('elder');
   const medical = await api.login('medical');
   const family = await api.login('family');
+  await revokeActive(elder, 'medical');
+  const others = ['CP-004', 'CP-007', 'CP-002', 'CP-005', 'CP-009', 'CP-003', 'CP-006', 'CP-008', 'CP-010'];
   await medical.request<ApiError>('/demo', undefined, 403);
   await medical.request<ApiError>('/verify', { role: 'medical', versionId: 'v1', mode: 'original' }, 403);
   await family.request<ApiError>('/relationships/invite', { accountId: 'medical', days: 30 }, 403);
   await elder.request<ApiError>('/relationships/invite', { accountId: 'other-provider', days: 30 }, 404);
 
   const invitation = await invite(elder, medical.account.id);
-  assert.deepEqual(await caseIds(medical), ['CP-004', 'CP-003']);
+  assert.deepEqual(await caseIds(medical), others);
   assert.equal(invitation.account.id, medical.account.id);
   assert.equal(invitation.days, 7);
   assert.equal(invitation.caseId, 'CP-001');
   await family.request<ApiError>('/relationships/accept', { code: invitation.code }, 403);
 
   const accepted = await medical.request<RelationshipView>('/relationships/accept', { code: invitation.code });
-  assert.deepEqual(await caseIds(medical), ['CP-001', 'CP-004', 'CP-003']);
+  assert.deepEqual(await caseIds(medical), ['CP-001', ...others]);
   assert.equal(accepted.directory.length, 0);
   const link = accepted.links.find((item) => item.account.id === medical.account.id);
   assert.equal(link?.status, 'active');
@@ -520,7 +529,7 @@ test('點名邀請綁定帳號，接收後可明確撤回', async (t) => {
   await medical.request<ApiError>('/relationships/accept', { code: invitation.code }, 409);
 
   const revoke = await elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id });
-  assert.deepEqual(await caseIds(medical), ['CP-004', 'CP-003']);
+  assert.deepEqual(await caseIds(medical), others);
   assert.equal(revoke.links.find((item) => item.id === link.id)?.status, 'revoked');
   const denied = await medical.request<ApiError>('/demo?caseId=CP-001', undefined, 403);
   assert.match(denied.error, /分享已撤回/);
@@ -533,6 +542,7 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   const api = await rosterFixture(t, () => time);
   const elder = await api.login('elder');
   const medical = await api.login('medical');
+  await revokeActive(elder, 'medical');
   const first = await invite(elder, medical.account.id);
   time = Date.parse(first.expiresAt) + 1;
   await medical.request<ApiError>('/relationships/accept', { code: first.code }, 409);
@@ -549,7 +559,7 @@ test('邀請與授權各自到期，有效登入無法讀取逾期個案', async
   assert.match(expired.error, /分享已過期/);
   assert.deepEqual(await renewed.request<ApiError>('/relationships?caseId=CP-001', undefined, 403), expired);
   await renewed.request<ApiError>('/demo', undefined, 403);
-  assert.deepEqual(await caseIds(renewed), ['CP-004', 'CP-003']);
+  assert.deepEqual(await caseIds(renewed), ['CP-004', 'CP-007', 'CP-002', 'CP-005', 'CP-009', 'CP-003', 'CP-006', 'CP-008', 'CP-010']);
   time += 30 * day;
   assert.deepEqual(await caseIds(renewed), []);
 });
@@ -563,27 +573,41 @@ test('專業帳號只收到可開啟的長輩卡片，未授權者不得查閱�
     await client.request<ApiError>('/demo?caseId=CP-002', undefined, 403);
   }
 
-  // 名單依「緊急 > 有狀況 > 未見警示」排序。
-  const expected = {
-    care: ['CP-001', 'CP-002', 'CP-003'],
-    coach: ['CP-001', 'CP-004', 'CP-002'],
-    medical: ['CP-004', 'CP-003'],
-  };
-  const levels = { 'CP-001': 'urgent', 'CP-002': 'watch', 'CP-003': 'safe', 'CP-004': 'urgent' } as const;
+  // 名單依「緊急 > 需留意 > 未見警示」排序。
+  const roster = ['CP-001', 'CP-004', 'CP-007', 'CP-002', 'CP-005', 'CP-009', 'CP-003', 'CP-006', 'CP-008', 'CP-010'];
+  const levels = {
+    'CP-001': 'urgent', 'CP-002': 'watch', 'CP-003': 'safe', 'CP-004': 'urgent', 'CP-005': 'watch',
+    'CP-006': 'safe', 'CP-007': 'urgent', 'CP-008': 'safe', 'CP-009': 'watch', 'CP-010': 'safe',
+  } as const;
   for (const role of ['care', 'coach', 'medical'] as const) {
     const client = await api.login(role);
     const { cases } = await client.request<{ cases: CaseSummary[] }>('/cases');
-    assert.deepEqual(cases.map(({ id }) => id), expected[role]);
+    assert.deepEqual(cases.map(({ id }) => id), roster);
     for (const { risk, riskReasons, ...card } of cases) {
       const { person } = await client.request<AuthorizedSnapshot>('/demo?caseId=' + card.id);
       assert.deepEqual(card, { id: person.id, name: person.name, age: person.age });
       assert.equal(risk, levels[card.id as keyof typeof levels]);
       assert(riskReasons.length > 0);
     }
-    for (const id of ['CP-001', 'CP-002', 'CP-003', 'CP-004'].filter((id) => !expected[role].includes(id))) {
-      await client.request<ApiError>('/demo?caseId=' + id, undefined, 403);
-      await client.request<ApiError>('/relationships?caseId=' + id, undefined, 403);
-    }
+    await client.request<ApiError>('/demo?caseId=CP-011', undefined, 403);
+    await client.request<ApiError>('/relationships?caseId=CP-011', undefined, 403);
+  }
+});
+
+test('新增的專業帳號只看得到各自授權的三位長輩', async (t) => {
+  const api = await rosterFixture(t);
+  const secondaryCases = {
+    'care-b': ['CP-009', 'CP-003', 'CP-006'],
+    'coach-b': ['CP-002', 'CP-005', 'CP-008'],
+    'medical-b': ['CP-004', 'CP-007', 'CP-010'],
+  };
+  for (const [id, expected] of Object.entries(secondaryCases)) {
+    const profile = demoProfiles.find((item) => item.id === id);
+    assert(profile);
+    const headers = bearer('test:' + profile.authUserId);
+    const { cases } = await api.json<{ cases: CaseSummary[] }>('/cases', undefined, 200, headers);
+    assert.deepEqual(cases.map((item) => item.id), expected);
+    await api.json<ApiError>('/demo?caseId=CP-001', undefined, 403, headers);
   }
 });
 
@@ -638,21 +662,28 @@ test('求助名單只置頂待接手的卡片，同類依編號排序，接手�
   const api = await rosterFixture(t);
   const care = await api.login('care');
   const original = await caseCards(care);
-  const [first, second, third] = original;
+  const byId = (id: string) => {
+    const card = original.find((item) => item.id === id);
+    assert(card);
+    return card;
+  };
   // 示範登入的長輩本人只對應 CP-001，其他個案透過各自的工作流程發出求助。
   for (const caseId of ['CP-003', 'CP-002']) {
     const demo = await createDemo({ db: api.db, now: Date.now, caseId });
     await demo.apply({ role: 'elder', action: 'help' });
   }
-  // 求助會把個案提升為緊急，原因第一條為求助
+  // 求助會把個案提升為緊急並排到最前，原因第一條為求助
   const helped = (card: CaseSummary): CaseSummary => ({ ...card, pendingHelp: true, risk: 'urgent' });
   const brief = (cards: CaseSummary[]) => cards.map((card) => ({ ...card, riskReasons: [] }));
   const now = await caseCards(care);
-  assert.deepEqual(brief(now), brief([helped(second), helped(third), first]));
+  assert.deepEqual(brief(now.slice(0, 3)), brief([helped(byId('CP-002')), helped(byId('CP-003')), byId('CP-001')]));
   assert.match(now[0].riskReasons[0], /求助/);
   const accept = { role: 'care', action: 'accept-help' };
   await care.request('/actions?caseId=CP-002', accept);
-  assert.deepEqual(brief(await caseCards(care)), brief([helped(third), first, second]));
+  const mid = await caseCards(care);
+  assert.equal(mid[0].id, 'CP-003');
+  assert.equal(mid[0].pendingHelp, true);
+  assert.equal(Boolean(mid.find((card) => card.id === 'CP-002')?.pendingHelp), false);
   await care.request('/actions?caseId=CP-003', accept);
   assert.deepEqual(await caseCards(care), original);
 });
@@ -662,7 +693,6 @@ test('求助名單不向教練、醫療或缺少照護工作授權的居服員�
   const care = await api.login('care');
   const coach = await api.login('coach');
   const medical = await api.login('medical');
-  await connect(await api.login('elder'), medical);
   const original = await caseCards(care);
   const coachCards = await caseCards(coach);
   const medicalCards = await caseCards(medical);
@@ -675,7 +705,7 @@ test('求助名單不向教練、醫療或缺少照護工作授權的居服員�
   }
   assert.deepEqual(await caseCards(coach), coachCards);
   assert.deepEqual(await caseCards(medical), medicalCards);
-  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003', 'CP-001']);
+  assert.deepEqual((await caseIds(care)).slice(0, 3), ['CP-002', 'CP-003', 'CP-001']);
   await api.db.query(`update access_links set scopes = array_remove(scopes, 'care-workflow')
     where account_id = 'care'`);
   assert.deepEqual(await caseCards(care), original);
@@ -692,11 +722,12 @@ test('求助名單在授權撤回或到期時移除仍待接手的個案', async
   await elder.action({ role: 'elder', action: 'help' });
   assert.equal((await caseCards(care))[0].pendingHelp, true);
   await elder.request('/relationships/revoke', { linkId: link.id });
-  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003']);
+  assert.equal((await caseIds(care)).includes('CP-001'), false);
   await connect(elder, care);
+  assert.equal((await caseCards(care))[0].id, 'CP-001');
   assert.equal((await caseCards(care))[0].pendingHelp, true);
   time += 7 * day;
-  assert.deepEqual(await caseIds(care), ['CP-002', 'CP-003']);
+  assert.equal((await caseIds(care)).includes('CP-001'), false);
 });
 
 test('個案的照護關係、醫療查驗與具名查閱紀錄各自獨立', async (t) => {
@@ -710,7 +741,6 @@ test('個案的照護關係、醫療查驗與具名查閱紀錄各自獨立', as
   await family.request<ApiError>('/relationships/notifications?caseId=CP-003', { enabled: true }, 403);
   assert.equal((await family.relationships()).links[0].notifications, false);
   const review = { versionId: 'v1', note: '已查閱林阿姨的運動紀錄。' };
-  await medical.request<ApiError>('/reviews?caseId=CP-001', review, 403);
   const verified = await medical.request<VerifyResult>('/verify?caseId=CP-003', { versionId: 'v1', mode: 'original' });
   assert.ok(verified.sourceValid && verified.versionValid);
   await medical.request<AuthorizedSnapshot>('/reviews?caseId=CP-003', review);
@@ -718,6 +748,7 @@ test('個案的照護關係、醫療查驗與具名查閱紀錄各自獨立', as
   const other = await medical.request<AuthorizedSnapshot>('/demo?caseId=CP-004');
   assert.equal(saved.reviews?.[0]?.note, review.note);
   assert.deepEqual(other.reviews, []);
+  assert.deepEqual((await medical.request<AuthorizedSnapshot>('/demo?caseId=CP-001')).reviews, []);
   assert.notEqual(saved.versions[0].sourceDigest, other.versions[0].sourceDigest);
 });
 
@@ -822,7 +853,6 @@ test('居服員接手到回訪結案，醫療端可核對並具名記錄版本',
   const elder = await api.login('elder');
   const care = await api.login('care');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   await elder.action({ role: 'elder', action: 'report', note });
   const accepted = await care.action({ role: 'care', action: 'accept' });
   assert.equal(accepted.task?.status, 'accepted');
@@ -860,7 +890,6 @@ test('兩種篡改副本分開查驗，歷史版本原樣保留', async (t) => {
   const elder = await api.login('elder');
   const care = await api.login('care');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   await elder.action({ role: 'elder', action: 'report', note });
   await care.action({ role: 'care', action: 'accept' });
   const before = await medical.snapshot();
@@ -980,7 +1009,7 @@ test('居服員替陳伯伯登錄的場次，教練只會在陳伯伯的紀錄�
   const coach = await api.login('coach');
   const body = { entries: [loggedDraft] };
   const before = await coach.request<AuthorizedSnapshot>('/demo?caseId=CP-002');
-  await care.request<ApiError>('/sessions?caseId=CP-004', body, 403);
+  await care.request<ApiError>('/sessions?caseId=CP-011', body, 403);
   await care.request<AuthorizedSnapshot>('/sessions?caseId=CP-002', body);
   for (const id of ['CP-001', 'CP-002', 'CP-004']) {
     const view = await coach.request<AuthorizedSnapshot>('/demo?caseId=' + id);
@@ -1011,9 +1040,7 @@ test('關掉 app 再用同一個資料庫重建，資料還在而且每一版仍
   await first.stop();
 
   const second = await fixture(t, undefined, first.db);
-  const elder2 = await second.login('elder');
   const medical = await second.login('medical');
-  await connect(elder2, medical);
   const own = await (await second.login('care')).snapshot();
   assert.equal(own.sessions.length, 14);
   assert.equal(own.task?.status, 'accepted');
@@ -1031,9 +1058,7 @@ test('關掉 app 再用同一個資料庫重建，資料還在而且每一版仍
 
 test('重建後 reset 仍回 13 場，而且換新的 salt', async (t) => {
   const first = await fixture(t);
-  const elder = await first.login('elder');
   const medical = await first.login('medical');
-  await connect(elder, medical);
   const before = (await medical.snapshot()).versions[0].sourceDigest;
   await first.stop();
 
@@ -1056,12 +1081,12 @@ test('重建後 reset 仍回 13 場，而且換新的 salt', async (t) => {
 test('空庫才種子：兩個 seedCase 同時執行仍只有一份種子', async (t) => {
   const db = await openTestDb(t);
   await Promise.all([seedCase(db, Date.now), seedCase(db, Date.now)]);
-  assert.equal(await count(db, 'profiles'), 5);
+  assert.equal(await count(db, 'profiles'), 8);
   assert.equal(await count(db, 'exercise_sessions'), 13);
   assert.equal(await count(db, 'timeline_events'), 1);
   assert.equal(await count(db, 'agent_log_entries'), 8);
   assert.equal(await count(db, 'record_versions'), 1);
-  assert.equal(await count(db, 'access_links'), 3);
+  assert.equal(await count(db, 'access_links'), 4);
 });
 
 const startupTables = [
@@ -1087,7 +1112,7 @@ test('啟動不寫入：createApp 之後各表筆數和種子完成時完全相�
   const db = await openTestDb(t);
   await seedCase(db, Date.now);
   const before = await Promise.all(startupTables.map((table) => count(db, table)));
-  assert.deepEqual(before.slice(2, 4), [1, 5]);
+  assert.deepEqual(before.slice(2, 4), [1, 8]);
   const { authenticator } = fakeAuthenticator();
   await createApp({ db, authenticator });
   await createApp({ db, authenticator });
@@ -1097,7 +1122,7 @@ test('啟動不寫入：createApp 之後各表筆數和種子完成時完全相�
 test('seedCase 重跑不改已有資料：salt 與授權 id 不變，回傳都是沒寫入', async (t) => {
   const db = await openTestDb(t);
   const first = await seedCase(db, Date.now);
-  assert.deepEqual(first, { profiles: 5, demo: true, access: true });
+  assert.deepEqual(first, { profiles: 8, demo: true, access: true });
   const snapshot = async () => [
     await db.query('select salt from case_state'),
     await db.query('select id from access_links order by seq'),
@@ -1109,9 +1134,7 @@ test('seedCase 重跑不改已有資料：salt 與授權 id 不變，回傳都�
 
 test('資料庫內的場次被改，查驗要偵測到', async (t) => {
   const api = await fixture(t);
-  const elder = await api.login('elder');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   assert.equal((await medical.verify('v1', 'original')).sourceValid, true);
   await api.db.query(
     `update exercise_sessions set body = replace(body, '"durationMinutes":11', '"durationMinutes":12') where id = 'TSX-012'`,
@@ -1144,9 +1167,7 @@ const fixedNow = () => Date.parse('2026-12-09T08:00:00+08:00');
 test('重建 app 後授權還在：接受的連結、撤回、通知開關、未接受的邀請逐項相同', async (t) => {
   const first = await fixture(t, fixedNow);
   const elder = await first.login('elder');
-  const medical = await first.login('medical');
   const family = await first.login('family');
-  await connect(elder, medical);
   const familyLink = (await elder.relationships()).links.find((item) => item.account.id === family.account.id);
   assert(familyLink);
   await elder.request<RelationshipView>('/relationships/revoke', { linkId: familyLink.id });
@@ -1168,21 +1189,21 @@ test('重建 app 後授權還在：接受的連結、撤回、通知開關、未
   assert.equal((await (await second.login('medical')).snapshot()).versions.length, 1);
 });
 
-test('重建後不重複種子：連結仍是 3 筆', async (t) => {
+test('重建後不重複種子：連結仍是 4 筆', async (t) => {
   const first = await fixture(t);
-  assert.equal(await count(first.db, 'access_links'), 3);
+  assert.equal(await count(first.db, 'access_links'), 4);
   await first.stop();
   const second = await fixture(t, undefined, first.db);
-  assert.equal(await count(second.db, 'access_links'), 3);
-  assert.equal((await (await second.login('elder')).relationships()).links.length, 3);
+  assert.equal(await count(second.db, 'access_links'), 4);
+  assert.equal((await (await second.login('elder')).relationships()).links.length, 4);
 });
 
-test('重建 app 後（同一個資料庫）profiles 仍是 5 筆，登入照常', async (t) => {
+test('重建 app 後（同一個資料庫）profiles 仍是 8 筆，登入照常', async (t) => {
   const first = await fixture(t);
-  assert.equal(await count(first.db, 'profiles'), 5);
+  assert.equal(await count(first.db, 'profiles'), 8);
   await first.stop();
   const second = await fixture(t, undefined, first.db);
-  assert.equal(await count(second.db, 'profiles'), 5);
+  assert.equal(await count(second.db, 'profiles'), 8);
   assert.equal((await (await second.login('elder')).snapshot()).sessions.length, 13);
   assert.equal((await second.login('care')).account.name, '林怡君');
 });
@@ -1195,7 +1216,7 @@ test('帳號目錄來自 profiles：醫療帳號改成別的機構後重建 app�
   const elder = await second.login('elder');
   await elder.request<ApiError>('/relationships/invite', { accountId: 'medical', days: 7 }, 404);
   const view = await elder.relationships();
-  assert.deepEqual(view.directory.map(({ id }) => id).sort(), ['care', 'coach', 'family', 'medical']);
+  assert.deepEqual(view.directory.map(({ id }) => id).sort(), ['care', 'care-b', 'coach', 'coach-b', 'family', 'medical', 'medical-b']);
   assert.equal(view.directory.find(({ id }) => id === 'medical')?.organization, '別的機構');
   // 對照：機構沒變的同事照常可以邀請（先撤回再邀請）
   const coachLink = view.links.find((item) => item.account.id === 'coach');
@@ -1245,11 +1266,12 @@ test('接受邀請半途失敗整批回滾：邀請仍是 pending，沒有新連
   const api = await fixture(t, undefined, db);
   const elder = await api.login('elder');
   const medical = await api.login('medical');
+  await revokeActive(elder, 'medical');
   const { code, id } = await invite(elder, medical.account.id);
   failing = true;
   await medical.request<ApiError>('/relationships/accept', { code, notifications: false }, 500);
   failing = false;
-  assert.equal(await count(real, 'access_links'), 3);
+  assert.equal(await count(real, 'access_links'), 4);
   const view = await elder.relationships();
   assert.equal(view.invitations.find((item) => item.id === id)?.status, 'pending');
   await medical.request<ApiError>('/demo', undefined, 403);
@@ -1260,9 +1282,7 @@ test('接受邀請半途失敗整批回滾：邀請仍是 pending，沒有新連
 
 test('具名紀錄重送同內容只留一筆，重建後還在，reset 清空後可再寫入', async (t) => {
   const first = await fixture(t);
-  const elder = await first.login('elder');
   const medical = await first.login('medical');
-  await connect(elder, medical);
   const body = { versionId: 'v1', note: '已查閱第一版紀錄。' };
   await medical.request<AuthorizedSnapshot>('/reviews', body);
   const again = await medical.request<AuthorizedSnapshot>('/reviews', body);
@@ -1301,7 +1321,6 @@ test('具名紀錄：檢查版本存在與寫入在同一個交易，reset 不�
   const elder = await api.login('elder');
   const care = await api.login('care');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   await elder.action({ role: 'elder', action: 'report', note });
   await care.action({ role: 'care', action: 'accept' });
   assert((await medical.snapshot()).versions.some(({ id }) => id === 'v2'));
@@ -1316,9 +1335,7 @@ test('具名紀錄：檢查版本存在與寫入在同一個交易，reset 不�
 
 test('具名紀錄：十筆並行都成功且都寫入（需要 TEST_DATABASE_URL）', onlyPostgres, async (t) => {
   const api = await fixture(t);
-  const elder = await api.login('elder');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   await Promise.all(Array.from({ length: 10 }, (_, index) =>
     medical.request<AuthorizedSnapshot>('/reviews', { versionId: 'v1', note: `第 ${index} 筆查閱` })));
   assert.equal((await medical.snapshot()).reviews?.length, 10);
@@ -1373,7 +1390,6 @@ test('具名紀錄：版本檢查在上鎖的交易內，交易開始前被 rese
   const elder = await api.login('elder');
   const care = await api.login('care');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   await elder.action({ role: 'elder', action: 'report', note });
   await care.action({ role: 'care', action: 'accept' });
   assert((await medical.snapshot()).versions.some(({ id }) => id === 'v2'));
@@ -1388,7 +1404,7 @@ test('具名紀錄：交易開始前醫療連結被撤回，交易內再查一�
   const api = await fixture(t, undefined, hook.db);
   const elder = await api.login('elder');
   const medical = await api.login('medical');
-  const link = (await connect(elder, medical)).links.find((item) => item.account.id === medical.account.id);
+  const link = (await elder.relationships()).links.find((item) => item.account.id === medical.account.id);
   assert(link);
   hook.arm(() => elder.request<RelationshipView>('/relationships/revoke', { linkId: link.id }));
   await medical.request<ApiError>('/reviews', { versionId: 'v1', note: '已查閱第一版。' }, 403);
@@ -1450,14 +1466,15 @@ test('caseId 只用 createAccess 收到的那一個：接受邀請建立的連�
   await seedCase(db, fixedNow, 'CP-002');
   const access = await createAccess(db, fixedNow, 'CP-002');
   const owner = await access.accountForAuthUser(authUserOf('elder'));
-  const medical = await access.accountForAuthUser(authUserOf('medical'));
-  assert(owner && medical);
-  const issued = await access.issue(owner, medical.id, 7);
+  // 陳伯伯的種子已含醫療人員，改邀尚未掛上的家屬，確認連結記在 CP-002
+  const family = await access.accountForAuthUser(authUserOf('family'));
+  assert(owner && family);
+  const issued = await access.issue(owner, family.id, 7);
   const code = issued.invitations.find((item) => item.code)?.code;
   assert(code);
-  const accepted = await access.accept(medical, code, false);
+  const accepted = await access.accept(family, code, false);
   assert.deepEqual(accepted.links.map(({ caseId }) => caseId), ['CP-002']);
-  assert.equal((await access.activeLink(medical.id))?.caseId, 'CP-002');
+  assert.equal((await access.activeLink(family.id))?.caseId, 'CP-002');
 });
 
 test('兩個寫入並行都成功且不重複（需要 TEST_DATABASE_URL）', onlyPostgres, async (t) => {
@@ -1473,9 +1490,7 @@ test('兩個寫入並行都成功且不重複（需要 TEST_DATABASE_URL）', on
 
 test('查驗和寫入、reset 串行：個案鎖放開前不回應（需要 TEST_DATABASE_URL）', onlyPostgres, async (t) => {
   const api = await fixture(t);
-  const elder = await api.login('elder');
   const medical = await api.login('medical');
-  await connect(elder, medical);
   let request!: Promise<VerifyResult>;
   let early = false;
   await api.db.transaction(async (tx) => {

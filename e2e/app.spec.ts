@@ -2,9 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Request, type Response } from '@playwright/test';
+import { defaultPasswords } from '../server/setup/auth-users.js';
 import { demoPasswords } from '../web/demoAccounts';
 import {
-  appOrigin, assignedCases, caseList, expectAssignedCases, expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openCase, openSignIn,
+  appOrigin, caseList, expectCaseDirectory, expectWorkspace, isAppApi, isSupabaseAuth, latestApiToken, loginHeading, mainNav, openCase, openSignIn,
   people, roleList, signIn, signOut, submitCredentials, supabasePublic, trackBearer,
 } from './helpers';
 
@@ -29,7 +30,7 @@ for (const role of roleList) {
     await page.getByRole('button', { name: '登入', exact: true }).click();
     await expectWorkspace(page, role);
     if (role === 'care' || role === 'coach' || role === 'medical') {
-      await openCase(page, assignedCases[role][1]);
+      await openCase(page, '吳爺爺');
       await expect(mainNav(page).getByRole('button', { name: people[role].home, exact: true })).toBeVisible();
       await mainNav(page).getByRole('button', { name: '服務個案', exact: true }).click();
       await expectWorkspace(page, role);
@@ -175,9 +176,10 @@ test('access token 只送給同源的 /api 與 Supabase 的 /auth/v1', async ({ 
 });
 
 test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到原名單', async ({ page, browser }) => {
+  const invitee = { username: 'medical-b', name: '沈柏宇', cases: ['李爺爺', '黃伯伯', '劉奶奶'] };
   await signIn(page, 'elder');
   await mainNav(page).getByRole('button', { name: '照護團隊', exact: true }).click();
-  await page.getByLabel('邀請對象').selectOption('medical');
+  await page.getByLabel('邀請對象').selectOption(invitee.username);
   await page.getByRole('button', { name: '建立邀請碼' }).click();
   const output = page.locator('output[aria-label="邀請碼"]');
   await expect(output).toBeVisible();
@@ -186,22 +188,25 @@ test('醫療人員接受邀請後能開啟新個案，長輩撤回後會回到�
 
   const medical = await browser.newPage({ baseURL: appOrigin });
   try {
-    await signIn(medical, 'medical');
+    await openSignIn(medical);
+    await submitCredentials(medical, invitee.username, defaultPasswords[invitee.username]);
+    await expect(medical.locator('.sidebar__account')).toContainText(invitee.name);
+    await expectCaseDirectory(medical, invitee.cases);
     await medical.getByText('輸入照護邀請碼', { exact: true }).click();
     await medical.getByPlaceholder('輸入邀請碼').fill(code);
     await medical.getByRole('button', { name: '接受邀請' }).click();
     await expect(medical.getByText('已接受照護邀請。')).toBeVisible();
-    await expectAssignedCases(medical, ['王奶奶', ...assignedCases.medical]);
+    await expectCaseDirectory(medical, ['王奶奶', ...invitee.cases]);
     await openCase(medical, '王奶奶');
 
     await page.bringToFront();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await page.locator('.team-person').filter({ hasText: people.medical.name }).getByRole('button', { name: '撤回授權' }).click();
+    await page.locator('.team-person').filter({ hasText: invitee.name }).getByRole('button', { name: '撤回授權' }).click();
     await page.getByRole('button', { name: '確認撤回' }).click();
-    await expect(page.getByText('已撤回 ' + people.medical.name + ' 的授權。')).toBeVisible();
+    await expect(page.getByText(`已撤回 ${invitee.name} 的授權。`)).toBeVisible();
     await medical.bringToFront();
     await medical.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expectWorkspace(medical, 'medical');
+    await expectCaseDirectory(medical, invitee.cases);
     await expect(medical.getByRole('status').filter({ hasText: '分享已撤回' })).toBeVisible();
   } finally {
     await medical.close();

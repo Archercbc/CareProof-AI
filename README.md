@@ -1,6 +1,6 @@
 # CareProof AI 競賽原型
 
-照護團隊以同一份居家運動紀錄完成本人回報、配戴處理、回訪與版本查驗。五個帳號各有自己的工作區，照護關係與長輩的資料分享同意共同決定能看到哪些內容。
+照護團隊以同一份居家運動紀錄完成本人回報、照護處理、回訪與版本查驗。五種角色各有自己的工作區，照護關係與長輩的資料分享同意共同決定能看到哪些內容。
 
 ## 環境
 
@@ -29,7 +29,7 @@ npm run setup
 npm run dev
 ```
 
-`npm run setup` 依序啟動本機 Supabase、產生 `.env.local`、重設資料庫並灌入種子（含在 Supabase Auth 建立五個展示帳號）、驗證五個身份都能登入。也可以分開跑：`npm run db:start`、`npm run db:env`、`npm run db:reset`、`npm run db:check`。
+`npm run setup` 用於首次設定或要回到初始資料時。它會啟動本機 Supabase、產生 `.env.local`、重設資料庫、載入十位長輩的示範資料，並建立及驗證八個展示帳號。已有資料和設定時，直接用 `npm run dev` 或重整網站即可。
 
 開發模式開啟 [開發網站](http://127.0.0.1:5173/)。要看建置後的版本，執行 `npm run build` 再 `npm start`，開啟 [本機網站](http://127.0.0.1:4173/)，前端與 API 是同一個服務。兩種模式都用 `4173` 的後端，切換前先停止當前服務。埠寫在 `package.json` 的 scripts 裡，沒有環境變數可改。
 
@@ -53,11 +53,11 @@ npm run dev
 | `npm run db:env` | 產生 `.env.local`（權限 600，不進版控）。已存在時不覆寫；和目前的本機 Supabase 不一致會報錯，加 `-- --force` 才重新產生。`-- --pglite` 改用 PGlite。 |
 | `npm run db:migrate` | 套用 `supabase/migrations/` 尚未套用的 migration。 |
 | `npm run push:setup` | 產生本機 Web Push 金鑰，已存在的 `.env.push.local` 會保留。 |
-| `npm run db:seed` | 灌入種子並建立展示帳號。可重跑，不改已有的資料。對非本機的 Supabase 預設拒絕，要設 `SEED_ALLOW_REMOTE=1` 與自訂的 `SEED_PASSWORD`（至少 12 字，不能是展示密碼）。 |
+| `npm run db:seed` | 套用未執行的遷移、補種缺少的個案與初始授權，並建立或更新展示 Auth 帳號。已有的場次和授權會保留。對非本機的 Supabase 預設拒絕，要設 `SEED_ALLOW_REMOTE=1` 與自訂的 `SEED_PASSWORD`（至少 12 字，不能是展示密碼）。 |
 | `npm run db:reset` | 重設資料庫並重新灌種子。只給本機用：`DATABASE_URL` 不是本機 Supabase 的資料庫就拒絕，`SUPABASE_URL` 也必須是本機；PGlite 只刪 `.data/` 底下的目錄。 |
-| `npm run db:check` | 驗證五個展示身份都能登入，且 `profiles` 與 Auth 帳號對得上。 |
+| `npm run db:check` | 驗證八個展示帳號都能登入，且 `profiles` 與 Auth 帳號對得上。 |
 
-`db:reset` 會重灌整個資料庫，和介面上長輩的「重設」不同：後者只把個案內容還原，不動帳號與資料庫結構。
+`npm run setup` 與 `npm run test:e2e` 都會執行 `db:reset`，重灌整個資料庫。介面上長輩的「重設」只會還原該個案的內容。
 
 ## 長輩的每日提醒與聊天
 
@@ -111,16 +111,21 @@ npm run dev
 | 居服員 | `care` | `Care@CareProof26` |
 | 運動教練 | `coach` | `Coach@CareProof26` |
 | 醫療人員 | `medical` | `Medical@CareProof26` |
+| 加掛居服員 | `care-b` | `CareB@CareProof26` |
+| 加掛運動教練 | `coach-b` | `CoachB@CareProof26` |
+| 加掛醫療人員 | `medical-b` | `MedicalB@CareProof26` |
 
 這些帳號限本機競賽版本使用，是本機示範環境的公開密碼，由 `npm run db:seed` 建立。seed 腳本拒絕在遠端環境使用它們，本機 Supabase 也已關閉自助註冊。展示模式的切換角色，是用該角色的展示帳號重新登入。
 
-居服員、運動教練和醫療人員登入後，會先看到有權查看的長輩卡片。王奶奶已授權家屬、居服員及教練 30 天。醫療帳號初始可看林阿姨和李爺爺，接受王奶奶的邀請後才會多出她的卡片。既有本機環境可執行 `npm run db:migrate` 與 `npm run db:seed` 補上示範個案。邀請碼有效 15 分鐘。可用一般視窗維持長輩登入，另開無痕視窗操作醫療帳號，當場對照核准與撤回的結果。若要從頭展示居服員綁定，可由長輩在「照護團隊」撤回林怡君的預設授權，再建立新邀請並用居服員帳號接受。
+初始資料中，`care`、`coach`、`medical` 各有十位長輩的 30 天授權。三個加掛帳號各有三位長輩的授權，可手動輸入帳號密碼登入。展示模式與登入頁的快捷選單使用原本五個帳號。
+
+王奶奶已授權 `medical` 周映彤。展示新的醫療授權時，可邀請 `medical-b` 沈柏宇，再於另一個視窗登入該帳號接受邀請。邀請碼有效 15 分鐘。
 
 ## 三分鐘評審走法
 
-1. **長輩看得懂今天的紀錄**。登入長輩帳號，讀出 20 分鐘已完成。從本週運動與歷史紀錄找到心率缺測的場次，打開浮動照護小幫手問「為什麼心率有缺口」，再送出配戴回報。
-2. **真人把事情接起來**。家屬查看照護進度。居服員在待辦區接手，登記重新配戴與下一場回訪，確認結案。教練查看同條件的場次，對照運動量與資料完整度。
-3. **專業資料需本人同意**。先登入醫療帳號，確認名單裡沒有王奶奶。長輩在「照護團隊」選擇指定醫療人員，確認分享內容與期限並建立邀請碼。醫療人員在「服務個案」輸入邀請碼，點開新增的王奶奶卡片，查看量測來源、空白區間和版本。
+1. **長輩看得懂今天的紀錄**。登入長輩帳號，確認王奶奶在第 11 分鐘提早停止。點「補充當時情形」，留下本人的說明。
+2. **照護人員接手**。家屬查看照護進度。居服員開啟王奶奶的待辦，登記處理及回訪結果並結案。教練查看王奶奶的運動場次與資料來源。
+3. **專業資料需本人同意**。先登入 `medical-b`，確認名單裡沒有王奶奶。長輩在「照護團隊」選擇沈柏宇，確認分享內容與期限並建立邀請碼。醫療人員在「服務個案」輸入邀請碼，點開新增的王奶奶卡片，查看運動紀錄與版本。
 4. **展示可追溯性與撤回**。醫療端比對原樣版本與兩種查驗副本。切回長輩撤銷醫療的資料分享，再回到原醫療視窗重新載入或重做查驗，證明登入仍有效也無法繼續讀取個案。必要時另行展示主動求助，觀察站內通知及人工接手的時間。
 
 ## 開發與資料邊界
@@ -136,7 +141,7 @@ npm run build
 
 - 立即失效的代價：每個 API 請求多一次到 Supabase Auth 的往返；大量請求觸發 Supabase 限速時，後端會回 503。
 - 遠端部署前要設 `CAREPROOF_DEMO_SWITCH=off`，否則切換角色會把人登出。登入頁的「查詢帳號名稱」仍會顯示。
-- 後端逐案檢查授權，既有個案資料表尚未啟用 RLS。示範環境有四位長輩，只有王奶奶有本人登入帳號，可操作邀請與撤回及管理提醒。提醒與手機訂閱放在未對外開放的 `careproof_notify`，該結構內的資料表已啟用 RLS。
+- 後端逐案檢查授權，既有個案資料表尚未啟用 RLS。十位示範長輩中，王奶奶有本人登入帳號，可操作邀請與撤回及管理提醒。提醒與手機訂閱放在未對外開放的 `careproof_notify`，該結構內的資料表已啟用 RLS。
 - 開發模式下改 `server/` 的程式會熱重載，但改 `server/db/db.ts` 或資料庫相關的環境變數要重啟 `npm run dev`。
 - 後端改用 Next.js 之後，HTTP 行為和先前的版本有差異：GET、POST 以外的方法回 405；`HEAD` 回 404；路徑大小寫嚴格；結尾斜線會被 308 轉走；不解壓 gzip 的請求內文。
 
@@ -153,7 +158,7 @@ npm run build
 | `lint` | 用 ESLint 做靜態檢查。 | `npm run lint` |
 | `test` | 用記憶體裡的 PGlite 跑後端測試。 | `npm test` |
 | `build` | 驗證前端與後端都能建置。 | `npm run build` |
-| `database-test` | 在 runner 上啟動本機 Supabase，灌入種子並驗證五個身份都能登入，再對真的 PostgreSQL 與 Supabase Auth 跑測試。 | `npm run setup` 之後，設好 `TEST_*` 環境變數再跑 `npm test` |
+| `database-test` | 在 runner 上啟動本機 Supabase，灌入種子並驗證八個展示帳號都能登入，再對真的 PostgreSQL 與 Supabase Auth 跑測試。 | `npm run setup` 之後，設好 `TEST_*` 環境變數再跑 `npm test` |
 | `e2e-test` | 在 runner 上啟動本機 Supabase，安裝 Chromium，用真的瀏覽器跑端對端測試，失敗時保留 Playwright 的紀錄。 | `npm run test:e2e` |
 
 `check` 屬於 `jocow` workflow，其餘六個屬於 `ci` workflow。兩個 workflow 都不需要 repo secret。

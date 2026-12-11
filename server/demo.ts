@@ -316,20 +316,32 @@ type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts
 };
 
 function makeCaseSeeds(): CaseSeed[] {
+  // 展示帳號 care／coach／medical 每位都看得到；另一位同角色的人依個案輪流加入。
+  const baseTeam = ['care', 'coach', 'medical'] as const;
   const profiles = [
-    { id: 'CP-002', name: '陳伯伯', age: 81, heightCm: 166, weightKg: 64, condition: '居家騎乘追蹤（虛構）', equipment: 'cycle', minutes: 20, sharedWith: ['care', 'coach'] },
-    { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '上肢活動追蹤（虛構）', equipment: 'arm', minutes: 15, sharedWith: ['care', 'medical'] },
-    { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength', minutes: 18, sharedWith: ['coach', 'medical'] },
-  ] as const;
-  const additional = profiles.map<CaseSeed>(({ equipment, minutes, weightKg, sharedWith, ...person }, index) => {
+    { id: 'CP-002', name: '陳伯伯', age: 81, heightCm: 166, weightKg: 64, condition: '心律不整居家追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'gap' as const, extra: 'coach-b' },
+    { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '中風後上肢活動（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'care-b' },
+    { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'heart' as const, extra: 'medical-b' },
+    { id: 'CP-005', name: '張奶奶', age: 80, heightCm: 150, weightKg: 49, condition: '心衰竭出院後追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'rpe' as const, extra: 'coach-b' },
+    { id: 'CP-006', name: '吳爺爺', age: 84, heightCm: 168, weightKg: 61, condition: '膝關節置換術後（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'safe' as const, extra: 'care-b' },
+    { id: 'CP-007', name: '黃伯伯', age: 69, heightCm: 170, weightKg: 72, condition: '慢性肺病居家運動（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'heart' as const, extra: 'medical-b' },
+    { id: 'CP-008', name: '蔡阿姨', age: 71, heightCm: 158, weightKg: 55, condition: '骨質疏鬆上肢訓練（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'coach-b' },
+    { id: 'CP-009', name: '許爺爺', age: 86, heightCm: 165, weightKg: 58, condition: '糖尿病合併肌少（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'fatigue' as const, extra: 'care-b' },
+    { id: 'CP-010', name: '劉奶奶', age: 75, heightCm: 154, weightKg: 52, condition: '一般體能維持（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'safe' as const, extra: 'medical-b' },
+  ];
+  const additional = profiles.map<CaseSeed>(({ equipment, minutes, weightKg, kind, extra, ...person }, index) => {
     const sequence = (index + 1) * 100;
     const spec = { equipment, weightKg, durationMinutes: minutes };
-    // 陳伯伯是缺測範例，不放在王奶奶身上
-    const gapped = person.id === 'CP-002';
+    const gapped = kind === 'gap';
     const first = makeSession({ ...spec, sequence, date: '2026-11-18', ...(gapped ? { gap: { fromMinute: 8, toMinute: 12 } } : {}) });
-    // 李爺爺為「緊急」範例：最近一場心率超過上限而停止
-    const urgent = person.id === 'CP-004';
-    const next = makeSession({ ...spec, sequence: sequence + 1, date: '2026-11-19', ...(urgent ? { stopAt: 10, rpe: 7 } : {}) });
+    const urgent = kind === 'heart';
+    const next = makeSession({
+      ...spec, sequence: sequence + 1, date: '2026-11-19',
+      ...(urgent ? { stopAt: 10, rpe: 7 } : {}),
+      ...(kind === 'rpe' ? { rpe: 8 } : {}),
+      ...(kind === 'fatigue' ? { stopAt: 11, stopReason: 'fatigue' as const, rpe: 7, selfReport: '我有點喘，先休息。' } : {}),
+    });
+    const sharedWith = [...baseTeam, extra];
     const caseAlerts: SafetyAlert[] = urgent ? [{
       id: 'ALT-01',
       sessionId: next.id,
@@ -355,7 +367,7 @@ function makeCaseSeeds(): CaseSeed[] {
   return [{
     person: { id: 'CP-001', name: '王奶奶', age: 77, heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
     scenario, followUp: nextSession, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
-    weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach'], description: initialDescription,
+    weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach', 'medical'], description: initialDescription,
   }, ...additional];
 }
 

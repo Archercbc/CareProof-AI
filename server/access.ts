@@ -29,6 +29,14 @@ export const demoProfiles: readonly Profile[] = [
   { id: 'medical', authUserId: '00000000-0000-4000-8000-000000000005', username: 'medical', name: '周映彤',
     role: 'medical', organization: institution,
     scopes: ['exercise-summary', 'exercise-detail', 'care-history', 'version-verify'] },
+  // 同一角色的第二位，讓不同長輩可以掛到不同人。展示登入仍用上面三位。
+  { id: 'care-b', authUserId: '00000000-0000-4000-8000-000000000007', username: 'care-b', name: '高敏慈',
+    role: 'care', organization: institution, scopes: ['exercise-summary', 'care-workflow', 'care-history'] },
+  { id: 'coach-b', authUserId: '00000000-0000-4000-8000-000000000008', username: 'coach-b', name: '何品妍',
+    role: 'coach', organization: institution, scopes: ['exercise-summary', 'exercise-detail'] },
+  { id: 'medical-b', authUserId: '00000000-0000-4000-8000-000000000009', username: 'medical-b', name: '沈柏宇',
+    role: 'medical', organization: institution,
+    scopes: ['exercise-summary', 'exercise-detail', 'care-history', 'version-verify'] },
 ];
 
 function hash(value: string) {
@@ -80,7 +88,7 @@ export function hasScope(link: Link | null, scope: AccessScope) {
   return link?.scopes.includes(scope) ?? false;
 }
 
-/** 首次建案時產生 30 天的具名授權。既有王奶奶示範預設分享給家屬、居服員及教練。 */
+/** 首次建案時產生 30 天的具名授權。有給 accountIds 就只連那些帳號。 */
 export async function initialLinks(db: Db, caseId: string, now: number, accountIds?: readonly string[]): Promise<Link[]> {
   const directory = await readDirectory(db);
   return directory.accounts
