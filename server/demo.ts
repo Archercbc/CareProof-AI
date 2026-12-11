@@ -579,6 +579,7 @@ export type Demo = {
   withCase<T>(fn: (tx: Db, state: Readonly<DemoState>) => Promise<T>): Promise<T>;
   verify(request: VerifyRequest): Promise<VerifyResult>;
   recordSessions(entries: SessionDraft[], guard?: Guard): Promise<DemoSnapshot>;
+  logAgent(entry: Omit<AgentEntry, 'id'>, guard?: Guard): Promise<DemoSnapshot>;
 };
 
 export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSeeds[0]): DemoSnapshot {
@@ -812,5 +813,6 @@ export async function createDemo({ db, caseId = 'CP-001' }: DemoOptions): Promis
       return verify((await loadDemo(tx, caseId)).state, request, template.scenario);
     }),
     recordSessions: (entries, guard) => write((state, seed) => recordSessions(state, entries, seed), guard),
+    logAgent: (entry, guard) => write((state) => log(state, entry.time, entry.agent, entry.kind, entry.title, entry.detail), guard),
   };
 }
