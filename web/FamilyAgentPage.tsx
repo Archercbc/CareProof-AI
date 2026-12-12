@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import type { AuthorizedSnapshot } from '../shared/access.js';
 import { answerFamilyQuestion, familyAgentReport, type FamilyAnswer, type FamilyNotice, type FamilyNotification } from '../shared/familyAgent.js';
 import { Badge, CardTitle, displayTime } from './ui';
@@ -22,7 +22,7 @@ function EventCard({ note, waiting = false }: { note: FamilyNotification; waitin
   );
 }
 
-export function FamilyAgentPage({ snapshot }: { snapshot: AuthorizedSnapshot }) {
+export function FamilyAgentPage({ snapshot, preferences }: { snapshot: AuthorizedSnapshot; preferences: ReactNode }) {
   const report = useMemo(() => familyAgentReport(snapshot), [snapshot]);
   const call = /(奶奶|爺爺|伯伯|阿姨)$/.exec(snapshot.person.name)?.[1] ?? snapshot.person.name;
   const hasExercise = report.input.sessionCount > 0;
@@ -103,6 +103,7 @@ export function FamilyAgentPage({ snapshot }: { snapshot: AuthorizedSnapshot }) 
         </section>
       </div>
 
+      {preferences}
       {history.length > 0 && <details className="card family-agent__history">
         <summary>其他站內事件 <Badge>{history.length} 則</Badge></summary>
         <ol className="family-agent__inbox">

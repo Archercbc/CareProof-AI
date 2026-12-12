@@ -1,0 +1,73 @@
+.care-agent :is(#care-current-status, #care-attention, #care-next-visit, #care-handoff-report) {
+  scroll-margin-top: 20px;
+}
+
+@media (max-width: 900px) {
+  .care-agent :is(#care-current-status, #care-attention, #care-next-visit, #care-handoff-report) {
+    scroll-margin-top: 170px;
+  }
+}
+
+.care-agent__status-actions {
+  display: grid;
+  justify-items: end;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.care-agent__status-actions .text-button {
+  min-height: 32px;
+  padding-inline: 0;
+  text-decoration: underline;
+}
+
+.care-agent__items {
+  display: grid;
+  gap: 10px;
+  margin-block: 14px;
+  padding-inline-start: 20px;
+}
+
+.care-agent__items small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.care-agent__draft {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.care-agent__draft textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.care-agent__feedback, .care-agent__history {
+  display: grid;
+  gap: 10px;
+}
+
+.care-agent__history details {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.care-agent__history summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.care-agent__history p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.care-agent__answer {
+  white-space: pre-wrap;
+}

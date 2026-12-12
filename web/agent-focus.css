@@ -1,0 +1,51 @@
+.agent-focus {
+  margin-bottom: 18px;
+  padding-block: 14px;
+}
+
+.agent-focus__header,
+.agent-focus__actions,
+.agent-focus__chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-focus__header { justify-content: space-between; gap: 12px; }
+.agent-focus__header .card-title { margin-bottom: 0; }
+.agent-focus__header .card-title h2 { font-size: 17px; }
+.agent-focus__editor { border-top: 1px solid var(--line); display: grid; gap: 12px; margin-top: 14px; padding-top: 14px; }
+.agent-focus__chips [aria-pressed="true"] { background: var(--teal-light); border-color: var(--teal); color: var(--teal-dark); }
+.agent-focus__order { padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+.agent-focus__order > p { font-weight: 700; }
+.agent-focus__order ol { padding-inline-start: 24px; margin-block: 4px 0; }
+.agent-focus__order li > div, .agent-focus__move { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.agent-focus__order li > div { justify-content: space-between; min-height: 44px; }
+.agent-focus__move .button { min-height: 36px; padding: 5px 9px; }
+.agent-focus__actions { gap: 14px; }
+.agent-focus > .form-error,
+.agent-focus > [role="status"] { margin-top: 10px; }
+
+.agent-focus__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+}
+
+.agent-focus__cards li {
+  background: var(--teal-light);
+  border-radius: 8px;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 5px;
+  padding: 12px;
+}
+
+.agent-focus__cards h3 { font-size: 15px; }
+.agent-focus__cards p { color: var(--muted); font-size: 14px; line-height: 1.55; }
+.agent-focus__cards .text-button { justify-content: flex-start; }

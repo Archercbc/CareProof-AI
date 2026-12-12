@@ -8,9 +8,14 @@ export type PageId =
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
   | 'medical-clinical' | 'medical-report' | 'medical-ledger'
   | 'elder-agent' | 'family-agent' | 'care-agent' | 'coach-agent'
-  | 'flow' | 'agents' | 'team';
+  | 'exercise-encouragement' | 'flow' | 'agents' | 'team';
 
 export type PageEntry = { id: PageId; label: string; icon: IconName; title: string; lead: string };
+
+const exerciseEncouragementPage: PageEntry = {
+  id: 'exercise-encouragement', label: '運動量提醒', icon: 'pulse',
+  title: '運動量提醒', lead: '為這位長輩設定每週的觀察門檻，並查看提醒與鼓勵紀錄。',
+};
 
 // 每個角色在側邊欄看到的工作頁面
 export const rolePages: Record<Role, PageEntry[]> = {
@@ -28,21 +33,24 @@ export const rolePages: Record<Role, PageEntry[]> = {
     { id: 'family-reminders', label: '協助提醒', icon: 'clock', title: '協助提醒', lead: '協助長輩設定每天的喝水、運動和吃藥時間。' },
   ],
   care: [
-    { id: 'care-agent', label: '居服 Agent', icon: 'agent', title: '居服 Agent', lead: '把這次停止整理成下次回訪要確認的事。' },
+    { id: 'care-agent', label: '居服 Agent', icon: 'agent', title: '居服 Agent', lead: '查看個案近況、準備下次回訪，並留下交班報告。' },
     { id: 'care-queue', label: '照護工作台', icon: 'care', title: '照護工作台', lead: '今天要處理的事、誰接手、何時回訪。' },
     { id: 'care-safety', label: '安全事件', icon: 'stop', title: '安全事件', lead: '停止運動提示與求助，從通知到接手的完整紀錄。' },
     { id: 'care-service', label: '服務紀錄', icon: 'file', title: '服務紀錄與匯出', lead: '整理成可查核的服務紀錄，供核銷或自費評估使用。' },
+    exerciseEncouragementPage,
   ],
   coach: [
     { id: 'coach-agent', label: '教練 Agent', icon: 'agent', title: '教練 Agent', lead: '分析運動趨勢、提出運動建議，並持續追蹤長輩的數據。' },
     { id: 'coach-sessions', label: '場次分析', icon: 'pulse', title: '場次分析', lead: '每一場的心率、踏頻、功率與阻力。' },
     { id: 'coach-trends', label: '趨勢與負荷', icon: 'coach', title: '趨勢與負荷', lead: '運動頻率、強度與同條件下的進步。' },
     { id: 'coach-baseline', label: '前後測', icon: 'body', title: '前測與追蹤', lead: '體組成、握力、心肺與下肢肌力的變化。' },
+    exerciseEncouragementPage,
   ],
   medical: [
     { id: 'medical-clinical', label: '臨床摘要', icon: 'medical', title: '臨床摘要', lead: '透過醫療 Agent 查看運動安排、生理反應及安全事件。' },
     { id: 'medical-report', label: '回診報表', icon: 'file', title: '回診專業報表', lead: '依授權範圍自動彙整的臨床回診報告，附資料品質、雙層存證與具名覆核。' },
     { id: 'medical-ledger', label: '來源與版本', icon: 'chain', title: '來源與版本查驗', lead: '每一筆紀錄的來源、處理歷程與雙層驗證。' },
+    exerciseEncouragementPage,
   ],
 };
 

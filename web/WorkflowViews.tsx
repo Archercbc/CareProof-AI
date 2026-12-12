@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthorizedSnapshot, ClinicalAgentAction, ClinicalAgentResult, ClinicalBrief } from '../shared/access.js';
+import { buildCareBrief } from '../shared/careAgent.js';
 import type { CareStatus, DemoSnapshot, Equipment, SafetyAlert, Session, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
 import { ClinicalBpChart, ClinicalHrChart, CompareBar, MetricLanes, ZoneBar } from './charts';
 import { casePath, post, problemText, request } from './client';
@@ -60,27 +61,11 @@ function scenarioOf(snapshot: DemoSnapshot) {
   return snapshot.sessions.find((item) => item.id === snapshot.scenarioSessionId);
 }
 
-// 交班摘要：由服務紀錄 Agent 依已確認資料整理，只陳述事實與待辦
-function handoffLines(snapshot: DemoSnapshot) {
-  const date = today(snapshot);
-  const week = weekSummary(snapshot.sessions.filter((item) => item.date <= date), snapshot.plan, date);
-  const scenario = scenarioOf(snapshot);
-  const fatigue = scenario?.stopReason === 'fatigue';
-  const lines = [`本週完成 ${week.count} / ${week.targetSessions} 次運動，共 ${week.minutes} 分鐘。`];
-  if (scenario?.gap) lines.push(`${compactDate(scenario.date)} ${scenario.id} 第 ${scenario.gap.fromMinute}–${scenario.gap.toMinute} 分鐘心率缺測，原因未確認。`);
-  if (fatigue || scenario?.stopReason === 'heart-rate') lines.push(`${compactDate(scenario.date)} ${scenario.id} ${stopPhrase(scenario)}，完成 ${scenario.durationMinutes}／${scenario.targetMinutes} 分鐘、自評費力 ${scenario.rpe} 分。`);
-  if (snapshot.task) lines.push(`${fatigue ? '回訪確認' : '配戴確認'}待辦：${statusLabels[snapshot.task.status]}${snapshot.task.status === 'adjusted' ? `，下一場 ${snapshot.followUpSessionId} 後回訪` : ''}。`);
-  else if (fatigue) lines.push('尚未建立待辦；下次回訪請依「下次回訪注意事項」確認呼吸與疲累狀況。');
-  else if (scenario?.gap) lines.push('尚無本人回報；訪視時可詢問當時配戴情形。');
-  if (snapshot.help) lines.push(`本人求助：${snapshot.help.status === 'accepted' ? '已接手' : '等待接手'}。`);
-  const stop = snapshot.alerts.find((alert) => alert.level === 'stop');
-  if (stop) lines.push(`${compactDate(stop.time.slice(0, 10))} 曾因心率超過上限停止運動，已電話關懷。`);
-  lines.push('下次訪視請量測運動前後血壓並登錄。');
-  return lines;
-}
-
-export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapshot; runAction: RunAction; busy: boolean }) {
+export function CareQueue({ snapshot, runAction, busy, onOpenHandoff }: {
+  snapshot: DemoSnapshot; runAction: RunAction; busy: boolean; onOpenHandoff: () => void;
+}) {
   const { task, help } = snapshot;
+  const brief = buildCareBrief(snapshot);
   const [selectedId, setSelectedId] = useState<QueueId>(help?.status === 'notified' ? 'help' : 'wear');
   const step = task && nextCareStep[task.status];
   const scenario = scenarioOf(snapshot);
@@ -150,10 +135,12 @@ export function CareQueue({ snapshot, runAction, busy }: { snapshot: DemoSnapsho
 
           <section className="card handoff">
             <div className="section-header">
-              <CardTitle title="交班摘要" detail="服務紀錄 Agent 依已確認紀錄整理" icon="agent" />
-              <Badge tone="teal">自動產生</Badge>
+              <CardTitle title="交班摘要" icon="agent" />
             </div>
-            <ul className="handoff__list">{handoffLines(snapshot).map((line) => <li key={line}>{line}</li>)}</ul>
+            <p className="status-message">{brief.next[0]?.text ?? `${brief.status.heading}。`}</p>
+            <div className="section-actions">
+              <button className="button button--outline" type="button" onClick={onOpenHandoff}>撰寫或查看交班報告</button>
+            </div>
           </section>
         </div>
 

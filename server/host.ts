@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { createSupabaseAuthenticator } from './auth.js';
 import { openDb, openPg, type Db } from './db/db.js';
 import { migrate } from './db/migrate.js';
+import { runEncouragement } from './encouragement.js';
 import { loadLocalEnv } from './env.js';
 import { createPhonePush } from './push.js';
 import { deliverDue } from './reminders.js';
@@ -64,14 +65,18 @@ export function startReminderScheduler() {
   if (globalThis.careproofPushTimer) return;
   loadLocalEnv();
   const push = phonePush();
-  if (!push) return;
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
       const db = await getDb();
-      await deliverDue(db, Date.now(), push.send, getPushAuthDb(db));
+      const checkedAt = Date.now();
+      const authDb = getPushAuthDb(db);
+      await runEncouragement(db, checkedAt, authDb).catch(() => {
+        console.error('本輪運動鼓勵評估未完成。');
+      });
+      if (push) await deliverDue(db, checkedAt, push.send, authDb);
     } catch {
       console.error('本輪提醒排程未完成，請確認資料庫遷移與 Supabase Auth 查詢權限。');
     } finally {

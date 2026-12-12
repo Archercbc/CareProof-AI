@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AuthSession, AuthorizedSnapshot, RelationshipView } from '../shared/access.js';
 import type { ActionRequest, Role, SessionDraft, VerifyMode, VerifyResult } from '../shared/demo.js';
+import { AgentFocus } from './AgentFocus';
 import { Assistant } from './Assistant';
 import { casePath, RequestError, onSessionRejected, post, problemText, request } from './client';
 import { CaseDirectory } from './CaseDirectory';
 import { CareTeam } from './CareTeam';
 import { ElderReminders, FamilyReminders } from './ElderReminders';
+import { ExerciseEncouragement, ExerciseEncouragementAlert, ExerciseEncouragementInbox } from './ExerciseEncouragement';
 import { CoachBaseline, CoachSessions, CoachTrends } from './CoachPages';
 import { Icon } from './icon';
 import { CoachAgentPage } from './CoachAgentPage';
@@ -183,6 +185,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const [pickedSessionId, setPickedSessionId] = useState<string>();
   const [reviewDraft, setReviewDraft] = useState('');
   const [openReport, setOpenReport] = useState(false);
+  const [sectionToOpen, setSectionToOpen] = useState<'care-handoff-report'>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -259,6 +262,10 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
     }
   }, [handleAccessError, caseId]);
 
+  const refreshExerciseAccess = useCallback(() => {
+    if (mounted.current) void loadWorkspace();
+  }, [loadWorkspace]);
+
   useEffect(() => {
     if (caseId) workspace.current?.focus();
   }, [caseId]);
@@ -331,8 +338,9 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
     await perform(onSignOut);
   }
 
-  function move(next: PageId) {
+  function move(next: PageId, section?: 'care-handoff-report') {
     setPage(next);
+    setSectionToOpen(section);
     setError('');
     void loadWorkspace();
     window.scrollTo({ top: 0 });
@@ -342,6 +350,8 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const session = snapshot?.sessions.find((item) => item.id === snapshot.scenarioSessionId);
   const keepFamilyEditor = page === 'family-reminders' && caseState === 'failed' && !!snapshot;
   const mayManage = team !== null && team?.links.some((link) => link.status === 'active' && link.scopes.includes('reminder-manage'));
+  const exerciseAccess = team?.links.find((link) => link.status === 'active' && link.account.id === account.id && link.scopes.includes('exercise-summary'));
+  const exerciseAccessKey = exerciseAccess && `${exerciseAccess.id}:${exerciseAccess.scopes.join(',')}`;
   const medicalId = pickedSessionId && snapshot?.sessions.some((item) => item.id === pickedSessionId)
     ? pickedSessionId
     : snapshot?.versionSessionId;
@@ -362,38 +372,58 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
     setAgentRead(true);
   }, [role, page, agentId, agentRead, readKey]);
 
+  useEffect(() => {
+    if (!sectionToOpen || caseState !== 'ready') return;
+    const section = document.getElementById(sectionToOpen);
+    section?.scrollIntoView({ block: 'start' });
+    section?.focus({ preventScroll: true });
+  }, [caseState, page, sectionToOpen]);
+
+  const agentFocus = caseState === 'ready' && snapshot && page === agentId
+    ? <AgentFocus role={role} snapshot={snapshot} caseId={caseId} onNavigate={move} onAccessLost={handleAccessError} />
+    : null;
+
   function renderPage() {
     if (!snapshot) return null;
     switch (page) {
       case 'elder-agent': return (
-        <Assistant
-          onAccessLost={handleAccessError}
-          mode="page"
-          context={{ person: snapshot.person.name, session }}
-          onFollow={(intent) => {
-            if (intent === 'reminders') return move('elder-reminders');
-            if (intent === 'report') setOpenReport(true);
-            move(intent === 'status' ? 'agents' : 'elder-today');
-          }}
-        />
+        <div className="dashboard-stack">
+          <Assistant
+            onAccessLost={handleAccessError}
+            mode="page"
+            context={{ person: snapshot.person.name, session }}
+            onFollow={(intent) => {
+              if (intent === 'reminders') return move('elder-reminders');
+              if (intent === 'report') setOpenReport(true);
+              move(intent === 'status' ? 'agents' : 'elder-today');
+            }}
+          />
+          {agentFocus}
+        </div>
       );
       case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} openReport={openReport} onOpened={closeReportPrompt} onOpenBasis={() => move('agents')} />;
       case 'elder-history': return <ElderHistory snapshot={snapshot} />;
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
       case 'family-overview': return <FamilyOverview snapshot={snapshot} notifications={team?.links.some((link) => link.status === 'active' && link.notifications)} onOpenTeam={() => move('team')} />;
       case 'family-weekly': return <FamilyWeekly snapshot={snapshot} />;
-      case 'family-agent': return <FamilyAgentPage snapshot={snapshot} />;
+      case 'family-agent': return <FamilyAgentPage snapshot={snapshot} preferences={agentFocus} />;
       case 'family-reminders': return <FamilyReminders personName={snapshot.person.name}
         allowed={keepFamilyEditor && mayManage !== false ? undefined : mayManage}
         onRetry={() => void loadWorkspace()} />;
-      case 'care-agent': return <StaffAgentPage snapshot={snapshot} />;
-      case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} />;
+      case 'care-agent': return <StaffAgentPage snapshot={snapshot} caseId={caseId} onAccessLost={handleAccessError} onOpenQueue={() => move('care-queue')} />;
+      case 'care-queue': return <CareQueue snapshot={snapshot} runAction={runAction} busy={busy} onOpenHandoff={() => move('care-agent', 'care-handoff-report')} />;
       case 'care-safety': return <CareSafety snapshot={snapshot} runAction={runAction} busy={busy} />;
       case 'care-service': return <CareService snapshot={snapshot} busy={busy} onLog={logSessions} />;
       case 'coach-sessions': return <CoachSessions snapshot={snapshot} />;
       case 'coach-trends': return <CoachTrends snapshot={snapshot} />;
       case 'coach-baseline': return <CoachBaseline snapshot={snapshot} />;
       case 'coach-agent': return <CoachAgentPage snapshot={snapshot} onNavigate={move} />;
+      case 'exercise-encouragement': return exerciseAccess
+        ? <ExerciseEncouragement key={exerciseAccessKey} caseId={caseId} plan={snapshot.plan} onAccessDenied={refreshExerciseAccess} />
+        : <section className="card empty-state">
+          <p role="status">{team ? '目前的分享範圍未包含運動摘要。' : '尚未確認運動資料的分享範圍。'}</p>
+          {!team && <button className="button button--outline" type="button" onClick={refreshExerciseAccess}>重新確認</button>}
+        </section>;
       case 'medical-clinical': return medicalSession && <MedicalClinical
         snapshot={snapshot}
         caseId={caseId}
@@ -469,7 +499,12 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
           {page !== 'team' && caseState === 'failed' && !keepFamilyEditor && (
             <div className="card empty-state"><p role="status">目前無法載入照護紀錄。</p><button className="button button--outline" type="button" onClick={() => void loadWorkspace()}>重新載入</button></div>
           )}
+          {!friendly && agentFocus}
+          {caseState === 'ready' && exerciseAccess && (page === 'care-queue' || page === 'coach-agent' || page === 'medical-clinical') && (
+            <ExerciseEncouragementAlert key={exerciseAccessKey} caseId={caseId} onOpen={() => move('exercise-encouragement')} />
+          )}
           {page !== 'team' && (caseState === 'ready' || keepFamilyEditor) && renderPage()}
+          {role === 'elder' && caseState === 'ready' && (page === 'elder-today' || page === 'elder-reminders') && <ExerciseEncouragementInbox />}
         </div>
       </main>
       {role === 'family' && page === 'family-overview' && caseState === 'ready' && snapshot && (session || snapshot.familyCanViewCareStatus) && (
