@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { loginHeading, mainNav, signIn, signOut } from './helpers';
 
 async function openSchedule(page: Page) {
@@ -25,7 +25,7 @@ function trackScheduleWrites(page: Page) {
   return writes;
 }
 
-test('長輩可在聊天室修改喝水時間，確認後同步到我的提醒並在重新登入後保留', async ({ page }) => {
+test('聊天室確認後立即切到我的提醒，仍會儲存修改過的時間並在重新登入後保留', async ({ page }) => {
   await signIn(page, 'elder');
   await openSchedule(page);
   const original = await scheduleTimes(page);
@@ -42,8 +42,15 @@ test('長輩可在聊天室修改喝水時間，確認後同步到我的提醒�
     await time.fill('09:17');
     expect(writes).toHaveLength(0);
 
+    // 在寫入前暫停讀取，讓切頁一定發生在儲存完成前。
+    const held: Route[] = [];
+    await page.route('**/api/reminders', (route) => { held.push(route); }, { times: 1 });
     await button('確認新增').click();
-    await button('查看我的提醒').click();
+    await expect.poll(() => held.length).toBe(1);
+    expect(held[0].request().method()).toBe('GET');
+    await mainNav(page).getByRole('button', { name: '我的提醒', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '我的提醒', exact: true })).toBeVisible();
+    await held[0].continue();
     await expect(button(savedLabel)).toBeVisible();
     expect(writes).toHaveLength(1);
     expect(await scheduleTimes(page)).toEqual([...original, savedLabel].sort());
@@ -80,7 +87,41 @@ test('聊天室辨識運動與吃藥提醒，長輩取消後不會變更時間�
     await page.getByRole('button', { name: '取消', exact: true }).click();
     await expect(time).toHaveCount(0);
   }
-  await openSchedule(page);
+  await tellAssistant(page, '我的吃藥提醒在晚上八點嗎？');
+  await expect(page.getByRole('log')).toContainText(/每天的提醒有|目前尚未設定提醒/);
+  await expect(page.getByRole('form', { name: '確認吃藥提醒' })).toHaveCount(0);
+  await page.getByRole('button', { name: '查看我的提醒', exact: true }).click();
+  await expect(page.getByRole('button', { name: '新增喝水時間', exact: true })).toBeVisible();
   expect(writes).toHaveLength(0);
   expect(await scheduleTimes(page)).toEqual(original);
+});
+
+test('文字更正會更新原本的吃藥草稿，後續訊息無法辨識或連線失敗時仍可確認', async ({ page }) => {
+  await signIn(page, 'elder');
+  await mainNav(page).getByRole('button', { name: '照護小幫手' }).click();
+  const writes = trackScheduleWrites(page);
+  const draft = page.getByRole('form', { name: '確認吃藥提醒' });
+  const time = draft.getByLabel('提醒時間', { exact: true });
+  await tellAssistant(page, '晚上八點提醒我吃藥');
+  await expect(time).toHaveValue('20:00');
+  await tellAssistant(page, '改成晚上九點');
+  await expect(time).toHaveValue('21:00');
+
+  await Promise.all([
+    page.waitForResponse('**/api/chat'),
+    tellAssistant(page, '改成吃完飯以後'),
+  ]);
+  await expect(draft.getByRole('button', { name: '確認新增' })).toBeEnabled();
+  await expect(time).toHaveValue('21:00');
+
+  await page.route('**/api/chat', (route) => route.fulfill({
+    status: 503, json: { error: '聊天室暫時無法連線，請稍後再試。' },
+  }), { times: 1 });
+  await tellAssistant(page, '改成晚上十點');
+  await expect(page.getByRole('alert').filter({ hasText: '聊天室暫時無法連線' })).toBeVisible();
+  await expect(time).toHaveValue('21:00');
+  await expect(draft.getByRole('button', { name: '確認新增' })).toBeEnabled();
+  await draft.getByRole('button', { name: '取消' }).click();
+  await expect(draft).toHaveCount(0);
+  expect(writes).toHaveLength(0);
 });

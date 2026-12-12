@@ -38,11 +38,12 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   return await response.json() as T;
 }
 
-export function post<T>(path: string, payload: unknown) {
+export function post<T>(path: string, payload: unknown, signal?: AbortSignal) {
   return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal,
   });
 }
 

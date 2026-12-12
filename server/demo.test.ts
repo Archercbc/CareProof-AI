@@ -479,6 +479,27 @@ test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不�
   assert.deepEqual(await elder.request('/reminders'), { reminders: [], publicKey: null });
 });
 
+test('長輩可以更正未確認提醒；查詢仍讀取已儲存的清單', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const original = await elder.request('/reminders');
+  const pendingReminder = { kind: 'medication', time: null };
+  const correction = { message: '改成晚上九點', pendingReminder };
+  const revised = await elder.request<ChatResult>('/chat', correction);
+  assert.deepEqual(revised.reminderDraft, { kind: 'medication', time: '21:00' });
+  const query = await elder.request<ChatResult>('/chat', {
+    message: '我的吃藥提醒在晚上八點嗎？', pendingReminder: revised.reminderDraft,
+  });
+  assert.equal(query.reminderDraft, undefined);
+  assert.match(query.reply, /10:00 喝水/);
+  assert.equal((await family.request<ChatResult>('/chat', correction)).reminderDraft, undefined);
+  for (const invalid of [{ kind: 'other', time: null }, { kind: 'water', time: '26:00' }]) {
+    await elder.request('/chat', { ...correction, pendingReminder: invalid }, 400);
+  }
+  assert.deepEqual(await elder.request('/reminders'), original);
+});
+
 test('裝置推播只會送到本人已登記的瀏覽器，拒絕內網網址與無效金鑰', async (t) => {
   const sent: string[] = [];
   const api = await fixture(t, undefined, undefined, {

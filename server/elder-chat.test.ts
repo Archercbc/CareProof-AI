@@ -47,6 +47,12 @@ test('依長輩說的項目和時間建立每日提醒草稿', () => {
     ['晚上兩點提醒我喝水', 'water', null],
     ['請每天早上9點鐘提醒我喝水', 'water', '09:00'],
     ['早上9點提醒我做運動', 'exercise', '09:00'],
+    ['請每天早上九點提醒我喝水，謝謝！', 'water', '09:00'],
+    ['晚上八點提醒我吃藥喔', 'medication', '20:00'],
+    ['可以每天早上九點通知我運動嗎？', 'exercise', '09:00'],
+    ['每天凌晨十一點提醒我吃藥', 'medication', null],
+    ['清晨十一點提醒我吃藥', 'medication', null],
+    ['傍晚十一點提醒我運動', 'exercise', null],
     ['提醒我去運動', 'exercise', null],
     ['提醒我記得要喝水', 'water', null],
     ['提醒我吃藥', 'medication', null],
@@ -59,6 +65,40 @@ test('依長輩說的項目和時間建立每日提醒草稿', () => {
     assert.equal(answer.intent, 'reminders');
     assert.doesNotMatch(answer.reply, /已設定|已儲存|已新增/);
   }
+});
+
+test('詢問既有時間沿用提醒清單，照護和手環通知沿用原本工作區', () => {
+  for (const message of [
+    '我的吃藥提醒在晚上八點嗎？', '晚上八點提醒我吃藥了嗎？',
+    '請問喝水提醒設定在早上九點嗎？', '我的運動通知在下午三點嗎？',
+    '你每天早上九點會通知我運動嗎？', '我有設定每天下午三點通知我運動嗎？',
+    '請問我的吃藥提醒設定在晚上八點', '請問晚上八點的吃藥提醒',
+  ]) {
+    const answer = ask(message);
+    assert.equal(answer.intent, 'reminders', message);
+    assert.equal(answer.reminderDraft, undefined, message);
+  }
+  assert.deepEqual(ask('可以每天晚上八點提醒我吃藥嗎？').reminderDraft, { kind: 'medication', time: '20:00' });
+  assert.deepEqual(ask('請問可以每天早上九點提醒我喝水嗎？').reminderDraft, { kind: 'water', time: '09:00' });
+  assert.deepEqual(ask('請幫我設定晚上八點的吃藥提醒').reminderDraft, { kind: 'medication', time: '20:00' });
+  assert.equal(ask('我剛收到回訪通知，照護人員接手了嗎？').intent, 'status');
+  assert.equal(ask('我收到手環的通知，要怎麼回報？').intent, 'report');
+  assert.equal(ask('幫我看看今天九點運動時收到的手環通知，要怎麼回報').intent, 'report');
+});
+
+test('本人在確認前能用單一時間修改草稿，其他問題及不明時間不取代草稿', () => {
+  const draft = { kind: 'medication', time: '20:00' } as const;
+  const reply = (message: string) => chatReply(message, elder, true, null, draft);
+  for (const message of ['改成晚上九點', '晚上九點', '請幫我把時間改到21:00，謝謝']) {
+    assert.deepEqual(reply(message).reminderDraft, { kind: 'medication', time: '21:00' }, message);
+  }
+  for (const message of ['改成九點', '改成明天晚上九點', '改成凌晨十一點', '改成晚上九點和晚上十點', '謝謝']) {
+    assert.equal(reply(message).reminderDraft, undefined, message);
+  }
+  assert.match(reply('改成凌晨十一點').reply, /保留/);
+  assert.equal(reply('胸口很痛，改成晚上九點').intent, 'help');
+  assert.equal(ask('改成晚上九點').reminderDraft, undefined);
+  assert.equal(chatReply('改成晚上九點', project(data, false, null, []), false, null, draft).reminderDraft, undefined);
 });
 
 test('單次、多時段、查詢、否定、醫療問題、緊急求助和非本人對話不轉成每日草稿', () => {

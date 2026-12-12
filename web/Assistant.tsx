@@ -18,8 +18,9 @@ const followLabel: Partial<Record<ChatResult['intent'], string>> = {
   reminders: '查看我的提醒',
 };
 
-export function Assistant({ mode, onAccessLost, context, onFollow }: {
-  mode: 'page' | 'floating';
+export function Assistant({ mode, onAccessLost, context, onFollow, onReturnToChat }: {
+  mode: 'page' | 'background' | 'floating';
+  onReturnToChat?: () => void;
   onAccessLost: (error: unknown) => boolean;
   context: { person: string; session?: Pick<Session, 'id' | 'date' | 'time'>; canViewCareStatus?: boolean };
   onFollow: (intent: ChatResult['intent']) => void;
@@ -36,8 +37,8 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
   const [activity, setActivity] = useState<'idle' | 'asking' | 'saving'>('idle');
   const busy = activity !== 'idle';
   const [draft, setDraft] = useState<ChatResult['reminderDraft']>();
-  const saveRequest = useRef<AbortController | null>(null);
-  const [error, setError] = useState('');
+  const activeRequest = useRef<AbortController | null>(null);
+  const [error, setError] = useState<{ action: 'ask' | 'save'; message: string }>();
   const input = useRef<HTMLInputElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -50,8 +51,8 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
     : `${person}的${floating ? '照護進度' : '工作區'}`;
 
   useEffect(() => { if (open) input.current?.focus(); }, [open]);
-  useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages, open]);
-  useEffect(() => () => saveRequest.current?.abort(), []);
+  useEffect(() => { if (history.current) history.current.scrollTop = history.current.scrollHeight; }, [messages, open, mode]);
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   function close() {
     setOpen(false);
@@ -66,20 +67,25 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
 
   async function ask(message: string) {
     const cleaned = message.trim();
-    if (!cleaned || busy) return;
-    setDraft(undefined);
+    if (!cleaned || busy || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setActivity('asking');
-    setError('');
+    setError(undefined);
     setMessages((items) => [...items.slice(-13), { kind: 'mine', message: cleaned }]);
     try {
-      const { reply, intent, reminderDraft } = await post<ChatResult>('/api/chat', { message: cleaned });
+      const { reply, intent, reminderDraft } = await post<ChatResult>('/api/chat', {
+        message: cleaned, pendingReminder: floating ? undefined : draft,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       const proposal = floating ? undefined : reminderDraft;
-      setDraft(proposal);
+      if (proposal) setDraft(proposal);
       setMessages((items) => [...items, { kind: 'helper', message: reply, intent: proposal ? undefined : intent }]);
     } catch (problem) {
-      if (!onAccessLost(problem)) setError(problemText(problem));
+      if (!controller.signal.aborted && !onAccessLost(problem)) setError({ action: 'ask', message: problemText(problem) });
     } finally {
-      setActivity('idle');
+      activeRequest.current = null;
+      if (!controller.signal.aborted) setActivity('idle');
     }
   }
 
@@ -93,29 +99,26 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
 
   function cancelReminder() {
     setDraft(undefined);
-    setError('');
+    setError(undefined);
     setMessages((items) => [...items, { kind: 'helper', message: '已取消這次提醒。' }]);
   }
 
   async function confirmReminder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft?.time || busy || saveRequest.current) return;
+    if (!draft?.time || busy || activeRequest.current) return;
     const item = { kind: draft.kind, time: draft.time };
     const label = reminderCopy[item.kind].label;
     const controller = new AbortController();
-    saveRequest.current = controller;
+    activeRequest.current = controller;
     setActivity('saving');
-    setError('');
+    setError(undefined);
     try {
       const { reminders } = await request<ReminderSettings>('/api/reminders', { signal: controller.signal });
       if (controller.signal.aborted) return;
       const exists = reminders.some(({ kind, time }) => kind === item.kind && time === item.time);
       if (!exists) {
         if (reminders.length >= reminderLimit) throw new Error(`每天最多可設定 ${reminderLimit} 個提醒。請到「我的提醒」調整。`);
-        await request('/api/reminders', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-          body: JSON.stringify({ previous: reminders, reminders: [...reminders, item] }),
-        });
+        await post('/api/reminders', { previous: reminders, reminders: [...reminders, item] }, controller.signal);
       }
       if (controller.signal.aborted) return;
       window.dispatchEvent(new Event('careproof:reminders-changed'));
@@ -126,14 +129,26 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
       }]);
     } catch (problem) {
       if (!controller.signal.aborted && !onAccessLost(problem)) {
-        setError(problem instanceof RequestError && problem.status === 409
+        const message = problem instanceof RequestError && problem.status === 409
           ? '其他裝置剛更新了提醒。請再按「確認新增」，會保留最新的提醒時間。'
-          : problemText(problem));
+          : problemText(problem);
+        setError({ action: 'save', message });
       }
     } finally {
-      saveRequest.current = null;
+      activeRequest.current = null;
       if (!controller.signal.aborted) setActivity('idle');
     }
+  }
+
+  if (mode === 'background') {
+    if (activity === 'saving') return <p className="toast" role="status">正在儲存提醒…</p>;
+    if (error?.action === 'save') return (
+      <div className="toast" role="alert">
+        <span>{error.message}</span>
+        <button type="button" className="button button--outline" onClick={onReturnToChat}>回到照護小幫手</button>
+      </div>
+    );
+    return null;
   }
 
   const panel = (
@@ -171,17 +186,18 @@ export function Assistant({ mode, onAccessLost, context, onFollow }: {
             <strong>{reminderCopy[draft.kind].label}提醒</strong><span>每天（台灣時間）</span>
           </div>
           {draft.kind === 'medication' && <p>請依藥袋或醫囑確認用藥時間。</p>}
+          <p>可以直接修改下方時間，或告訴我「改成晚上九點」。</p>
           <label>提醒時間<input type="time" required value={draft.time ?? ''} disabled={busy}
-            onChange={(event) => { setDraft({ ...draft, time: event.target.value || null }); setError(''); }} /></label>
+            onChange={(event) => { setDraft({ ...draft, time: event.target.value || null }); setError(undefined); }} /></label>
           <div className="section-actions">
             <button type="submit" className="button button--primary" disabled={busy || !draft.time}>{activity === 'saving' ? '儲存中…' : '確認新增'}</button>
             <button type="button" className="button button--outline" disabled={busy} onClick={cancelReminder}>取消</button>
           </div>
-          {error && <p className="form-error" role="alert">{error}</p>}
+          {error && <p className="form-error" role="alert">{error.message}</p>}
         </form>
       )}
       <div className="chat-panel__prompts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={busy} onClick={() => void ask(prompt)}>{prompt}</button>)}</div>
-      {error && !draft && <p className="form-error" role="alert">{error}</p>}
+      {error && !draft && <p className="form-error" role="alert">{error.message}</p>}
       <form onSubmit={send} className="chat-panel__form">
         <input ref={input} aria-label={floating ? '想查詢的內容' : '想說的話'} value={query} onChange={(event) => setQuery(event.target.value)} maxLength={120} placeholder={floating ? '輸入想查詢的問題' : '想問什麼，或聊聊今天的心情？'} />
         <button type="submit" className="button button--primary" disabled={busy || !query.trim()} aria-label="送出問題"><Icon name="arrow" size={21} /></button>
