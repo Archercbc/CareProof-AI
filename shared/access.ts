@@ -1,3 +1,9 @@
+import type {
+  AgentViewpoint,
+  ClinicalFocusKey,
+  ClinicalIndicatorReport,
+  MedicationContext,
+} from './clinical.js';
 import type { DemoSnapshot, Role } from './demo.js';
 import type { RiskLevel } from './risk.js';
 
@@ -67,11 +73,21 @@ export type ChatResult = {
   intent: 'record' | 'status' | 'scope' | 'help' | 'report' | 'chat' | 'reminders';
 };
 
-export type ClinicalAgentAction = 'summary' | 'alerts' | 'vitals' | 'strength' | 'baselines' | 'versions' | 'prescription';
+export type ClinicalAgentAction =
+  | 'summary'
+  | 'alerts'
+  | 'vitals'
+  | 'strength'
+  | 'baselines'
+  | 'versions'
+  | 'indicators'
+  | 'medications'
+  | 'prescription';
 
 export type ClinicalAgentRequest = {
   action?: ClinicalAgentAction;
   message?: string;
+  focus?: ClinicalFocusKey[];
 };
 
 export type ClinicalAgentResult = {
@@ -87,6 +103,10 @@ export type ClinicalAgentResult = {
     target: 'report' | 'ledger' | 'session';
     sessionId?: string;
   };
+  focusApplied?: ClinicalFocusKey[];
+  indicatorReport?: ClinicalIndicatorReport;
+  medicationContext?: MedicationContext;
+  viewpoint?: AgentViewpoint;
 };
 
 export type ClinicalWorkflowStep = {
@@ -111,6 +131,7 @@ export type ClinicalHandoff = {
   versionSessionId: string;
   summary: string;
   draftNote: string;
+  newRecordsSinceReview?: { sessions: number; medicationLogs: number };
 };
 
 export type ClinicalBrief = {
@@ -120,6 +141,10 @@ export type ClinicalBrief = {
   highlights: ClinicalHighlight[];
   handoff: ClinicalHandoff;
   disclaimer: string;
+  focusApplied?: ClinicalFocusKey[];
+  indicatorReport?: ClinicalIndicatorReport;
+  medicationContext?: MedicationContext;
+  viewpoint?: AgentViewpoint;
 };
 
 export type Review = {
@@ -128,6 +153,12 @@ export type Review = {
   author: Pick<Account, 'id' | 'name' | 'organization'>;
   recordedAt: string;
   note: string;
+  versionDigest?: string;
+  sessionCount?: number;
+  medLogCount?: number;
 };
 
-export type AuthorizedSnapshot = DemoSnapshot & { reviews?: Review[] };
+export type AuthorizedSnapshot = DemoSnapshot & {
+  reviews?: Review[];
+  newRecordsSinceReview?: { sessions: number; medicationLogs: number };
+};

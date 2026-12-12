@@ -10,6 +10,9 @@ import type {
   Equipment,
   ExercisePlan,
   IntakeRecord,
+  MedicationItem,
+  MedicationLogDraft,
+  MedicationLogEntry,
   SafetyAlert,
   Sample,
   Session,
@@ -20,6 +23,7 @@ import type {
   VerifyResult,
   Version,
 } from '../shared/demo.js';
+import { taipeiDateIso } from '../shared/encouragement.js';
 import { assessRisk, type RiskAssessment } from '../shared/risk.js';
 import { lockCase } from './db/cases.js';
 import type { Db } from './db/db.js';
@@ -357,21 +361,328 @@ type CaseSeed = Pick<DemoSnapshot, 'person' | 'sessions' | 'baselines' | 'alerts
   weightKg: number;
   description: string;
   sharedWith: readonly string[];
+  medications: MedicationItem[];
+  medicationLogs: MedicationLogEntry[];
 };
+
+const sevenMedDates = [
+  '2026-11-13',
+  '2026-11-14',
+  '2026-11-15',
+  '2026-11-16',
+  '2026-11-17',
+  '2026-11-18',
+  '2026-11-19',
+] as const;
+
+function buildDailyLogs(
+  meds: MedicationItem[],
+  recordedBy: string,
+  overrides: Record<string, { status: MedicationLogEntry['status']; note: string | null }> = {},
+  dates: readonly string[] = sevenMedDates,
+): MedicationLogEntry[] {
+  const logs: MedicationLogEntry[] = [];
+  let seq = 1;
+  for (const date of dates) {
+    for (const med of meds) {
+      for (const scheduledTime of med.scheduledTimes) {
+        const key = `${date}|${med.id}|${scheduledTime}`;
+        const custom = overrides[key];
+        const status = custom?.status ?? 'taken';
+        const loggedAt = status === 'missed'
+          ? null
+          : status === 'delayed'
+            ? new Date(`${date}T09:05:00+08:00`).toISOString()
+            : new Date(`${date}T${scheduledTime}:00+08:00`).toISOString();
+        logs.push({
+          id: `MLOG-${String(seq).padStart(2, '0')}`,
+          medicationId: med.id,
+          date,
+          scheduledTime,
+          status,
+          loggedAt,
+          recordedBy,
+          note: custom?.note ?? null,
+        });
+        seq += 1;
+      }
+    }
+  }
+  return logs;
+}
+
+function medicationSeedForCase(caseId: string, personName: string): {
+  medications: MedicationItem[];
+  medicationLogs: MedicationLogEntry[];
+} {
+  const selfRecorder = `${personName}（長輩自記）`;
+  switch (caseId) {
+    case 'CP-001': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '康肯 (Bisoprolol)',
+          genericName: 'Bisoprolol fumarate',
+          category: 'beta_blocker',
+          categoryLabel: '心率控制／乙型阻斷劑',
+          dose: '2.5 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '心率控制與高血壓追蹤（虛構示範）',
+          prescribedBy: '心臟內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['blunts_heart_rate'],
+          exerciseGuidance: '可能鈍化運動心率上升，運動強度評估建議併參自覺費力（RPE）與血壓反應。',
+          linkedIndicators: ['cardiac_resting_hr'],
+        },
+        {
+          id: 'MED-02',
+          name: '脈優 (Amlodipine)',
+          genericName: 'Amlodipine besylate',
+          category: 'antihypertensive',
+          categoryLabel: '降壓藥（鈣離子阻斷劑）',
+          dose: '5 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '血壓控制（虛構示範）',
+          prescribedBy: '心臟內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['orthostatic_bp_drop'],
+          exerciseGuidance: '運動結束後請留意運動後收縮壓下降與姿位性頭暈，起身前先靜坐緩和。',
+          linkedIndicators: ['cardiac_resting_hr', 'metabolic'],
+        },
+      ];
+      return {
+        medications,
+        medicationLogs: buildDailyLogs(medications, selfRecorder, {
+          '2026-11-18|MED-01|08:00': { status: 'missed', note: '早上出門忘記帶藥' },
+        }),
+      };
+    }
+    case 'CP-002': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '艾必克凝 (Apixaban)',
+          genericName: 'Apixaban',
+          category: 'anticoagulant',
+          categoryLabel: '口服抗凝血劑',
+          dose: '2.5 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '心律不整相關抗凝血預防（虛構示範）',
+          prescribedBy: '心臟內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['fall_bleeding_caution'],
+          exerciseGuidance: '運動與移動時請特別留意防跌與碰撞瘀青，避免高衝擊動作。',
+          linkedIndicators: ['cardiac_resting_hr'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, caregiver) };
+    }
+    case 'CP-003': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '伯基 (Aspirin)',
+          genericName: 'Aspirin',
+          category: 'anticoagulant',
+          categoryLabel: '抗血小板藥物',
+          dose: '100 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '中風後次級預防（虛構示範）',
+          prescribedBy: '神經內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['fall_bleeding_caution'],
+          exerciseGuidance: '復健與日常活動時留意防跌與四肢碰撞瘀青。',
+          linkedIndicators: ['cardiac_resting_hr'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, selfRecorder) };
+    }
+    case 'CP-004': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '脈優 (Amlodipine)',
+          genericName: 'Amlodipine besylate',
+          category: 'antihypertensive',
+          categoryLabel: '降壓藥（鈣離子阻斷劑）',
+          dose: '5 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '血壓控制（虛構示範）',
+          prescribedBy: '家醫科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['orthostatic_bp_drop'],
+          exerciseGuidance: '重訓後緩慢起身並留意收縮壓變化與頭暈徵象。',
+          linkedIndicators: ['cardiac_resting_hr'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, selfRecorder) };
+    }
+    case 'CP-005': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '達利全 (Carvedilol)',
+          genericName: 'Carvedilol',
+          category: 'beta_blocker',
+          categoryLabel: '心衰用藥／乙型阻斷劑',
+          dose: '6.25 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '心衰竭居家穩定追蹤（虛構示範）',
+          prescribedBy: '心臟內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['blunts_heart_rate'],
+          exerciseGuidance: '乙型阻斷劑可能壓低運動心率，強度評估務必併參自覺費力（RPE）與喘度。',
+          linkedIndicators: ['cardiac_resting_hr'],
+        },
+        {
+          id: 'MED-02',
+          name: '來適泄 (Furosemide)',
+          genericName: 'Furosemide',
+          category: 'diuretic',
+          categoryLabel: '利尿劑',
+          dose: '20 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '心衰竭體液調節（虛構示範）',
+          prescribedBy: '心臟內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['dehydration_drift'],
+          exerciseGuidance: '留意水分攝取平衡、口渴、頭暈與運動中心率飄升。',
+          linkedIndicators: ['cardiac_resting_hr', 'metabolic'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, caregiver) };
+    }
+    case 'CP-006': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '關節術後保養處方 (Glucosamine)',
+          genericName: 'Glucosamine sulfate',
+          category: 'bone_joint',
+          categoryLabel: '骨關節復能輔助用藥',
+          dose: '500 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '膝關節置換術後復能輔助（虛構示範）',
+          prescribedBy: '骨科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: [],
+          exerciseGuidance: '供下肢肌力復能背景參考，訓練時留意關節不適與腫脹。',
+          linkedIndicators: ['sarcopenia'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, selfRecorder) };
+    }
+    case 'CP-007': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '適喘樂 (Tiotropium)',
+          genericName: 'Tiotropium bromide',
+          category: 'other',
+          categoryLabel: '呼吸道支氣管擴張吸入劑',
+          dose: '2.5 mcg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '慢性肺病日常氣道維持（虛構示範）',
+          prescribedBy: '胸腔內科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: [],
+          exerciseGuidance: '運動前確認依醫囑使用吸入劑並觀察呼吸順暢度與血氧。',
+          linkedIndicators: ['metabolic', 'cardiac_resting_hr'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, selfRecorder) };
+    }
+    case 'CP-008': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '福善美 (Alendronate)',
+          genericName: 'Alendronate sodium',
+          category: 'bone_joint',
+          categoryLabel: '骨質疏鬆用藥',
+          dose: '70 mg',
+          frequency: '每週日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '骨質疏鬆追蹤（虛構示範）',
+          prescribedBy: '骨科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: [],
+          exerciseGuidance: '供骨質與肌力復能背景參考，重訓與活動留意姿勢保護與防跌。',
+          linkedIndicators: ['sarcopenia'],
+        },
+      ];
+      return { medications, medicationLogs: buildDailyLogs(medications, selfRecorder, {}, ['2026-11-15']) };
+    }
+    case 'CP-009': {
+      const medications: MedicationItem[] = [
+        {
+          id: 'MED-01',
+          name: '庫魯化 (Metformin)',
+          genericName: 'Metformin HCl',
+          category: 'antidiabetic',
+          categoryLabel: '口服降血糖藥',
+          dose: '500 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '血糖控制（虛構示範）',
+          prescribedBy: '新陳代謝科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: [],
+          exerciseGuidance: '規律有氧與肌力訓練有助胰島素敏感度，請配合正常進食。',
+          linkedIndicators: ['metabolic'],
+        },
+        {
+          id: 'MED-02',
+          name: '瑪爾胰 (Glimepiride)',
+          genericName: 'Glimepiride',
+          category: 'antidiabetic',
+          categoryLabel: '磺醯脲類降血糖藥',
+          dose: '1 mg',
+          frequency: '每日早上 1 次',
+          scheduledTimes: ['08:00'],
+          indication: '血糖控制（虛構示範）',
+          prescribedBy: '新陳代謝科 示範門診（虛構示範）',
+          active: true,
+          exerciseFlags: ['hypoglycemia_risk'],
+          exerciseGuidance: '運動消耗較高或未進食時須留意低血糖徵象（冒冷汗、發抖、異常疲累）。',
+          linkedIndicators: ['metabolic'],
+        },
+      ];
+      return {
+        medications,
+        medicationLogs: buildDailyLogs(medications, selfRecorder, {
+          '2026-11-19|MED-02|08:00': { status: 'delayed', note: '早餐較晚吃，延後約 1 小時服用' },
+        }),
+      };
+    }
+    case 'CP-010':
+    default:
+      return { medications: [], medicationLogs: [] };
+  }
+}
 
 function makeCaseSeeds(): CaseSeed[] {
   // 展示帳號 care／coach／medical 每位都看得到；另一位同角色的人依個案輪流加入。
   const baseTeam = ['care', 'coach', 'medical'] as const;
   const profiles = [
-    { id: 'CP-002', name: '陳伯伯', age: 81, heightCm: 166, weightKg: 64, condition: '心律不整居家追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'gap' as const, extra: 'coach-b' },
-    { id: 'CP-003', name: '林阿姨', age: 72, heightCm: 156, weightKg: 53, condition: '中風後上肢活動（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'care-b' },
-    { id: 'CP-004', name: '李爺爺', age: 79, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'heart' as const, extra: 'medical-b' },
-    { id: 'CP-005', name: '張奶奶', age: 80, heightCm: 150, weightKg: 49, condition: '心衰竭出院後追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'rpe' as const, extra: 'coach-b' },
-    { id: 'CP-006', name: '吳爺爺', age: 84, heightCm: 168, weightKg: 61, condition: '膝關節置換術後（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'safe' as const, extra: 'care-b' },
-    { id: 'CP-007', name: '黃伯伯', age: 69, heightCm: 170, weightKg: 72, condition: '慢性肺病居家運動（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'heart' as const, extra: 'medical-b' },
-    { id: 'CP-008', name: '蔡阿姨', age: 71, heightCm: 158, weightKg: 55, condition: '骨質疏鬆上肢訓練（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'coach-b' },
-    { id: 'CP-009', name: '許爺爺', age: 86, heightCm: 165, weightKg: 58, condition: '糖尿病合併肌少（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'fatigue' as const, extra: 'care-b' },
-    { id: 'CP-010', name: '劉奶奶', age: 75, heightCm: 154, weightKg: 52, condition: '一般體能維持（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'safe' as const, extra: 'medical-b' },
+    { id: 'CP-002', name: '陳伯伯', age: 81, sex: 'male' as const, heightCm: 166, weightKg: 64, condition: '心律不整居家追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'gap' as const, extra: 'coach-b' },
+    { id: 'CP-003', name: '林阿姨', age: 72, sex: 'female' as const, heightCm: 156, weightKg: 53, condition: '中風後上肢活動（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'care-b' },
+    { id: 'CP-004', name: '李爺爺', age: 79, sex: 'male' as const, heightCm: 169, weightKg: 68, condition: '居家肌力訓練（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'heart' as const, extra: 'medical-b' },
+    { id: 'CP-005', name: '張奶奶', age: 80, sex: 'female' as const, heightCm: 150, weightKg: 49, condition: '心衰竭出院後追蹤（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'rpe' as const, extra: 'coach-b' },
+    { id: 'CP-006', name: '吳爺爺', age: 84, sex: 'male' as const, heightCm: 168, weightKg: 61, condition: '膝關節置換術後（虛構）', equipment: 'strength' as const, minutes: 18, kind: 'safe' as const, extra: 'care-b' },
+    { id: 'CP-007', name: '黃伯伯', age: 69, sex: 'male' as const, heightCm: 170, weightKg: 72, condition: '慢性肺病居家運動（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'heart' as const, extra: 'medical-b' },
+    { id: 'CP-008', name: '蔡阿姨', age: 71, sex: 'female' as const, heightCm: 158, weightKg: 55, condition: '骨質疏鬆上肢訓練（虛構）', equipment: 'arm' as const, minutes: 15, kind: 'safe' as const, extra: 'coach-b' },
+    { id: 'CP-009', name: '許爺爺', age: 86, sex: 'male' as const, heightCm: 165, weightKg: 58, condition: '糖尿病合併肌少（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'fatigue' as const, extra: 'care-b' },
+    { id: 'CP-010', name: '劉奶奶', age: 75, sex: 'female' as const, heightCm: 154, weightKg: 52, condition: '一般體能維持（虛構）', equipment: 'cycle' as const, minutes: 20, kind: 'safe' as const, extra: 'medical-b' },
   ];
   const additional = profiles.map<CaseSeed>(({ equipment, minutes, weightKg, kind, extra, ...person }, index) => {
     const sequence = (index + 1) * 100;
@@ -397,6 +708,7 @@ function makeCaseSeeds(): CaseSeed[] {
       notified: caregiver,
       resolution: '待醫療人員確認是否調整重量。',
     }] : [];
+    const medSeed = medicationSeedForCase(person.id, person.name);
     return {
       person, scenario: first, followUp: next, sessions: [next, first], weightKg, sharedWith,
       plan: { ...plan, startDate: first.date, minutesPerSession: minutes, note: '依個案安排進行居家運動（虛構）。' },
@@ -406,12 +718,15 @@ function makeCaseSeeds(): CaseSeed[] {
         handling: '保留有效資料，標記第 8–12 分鐘心率缺測', display: '明確顯示缺口，不自行補成正常數值',
       }] : [],
       agentLog: [], description: gapped ? '匯入運動紀錄並標記心率缺測' : '匯入居家運動示範紀錄',
+      ...medSeed,
     };
   });
+  const primaryMeds = medicationSeedForCase('CP-001', '王奶奶');
   return [{
-    person: { id: 'CP-001', name: '王奶奶', age: 77, heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
+    person: { id: 'CP-001', name: '王奶奶', age: 77, sex: 'female', heightCm: 152, condition: '髖關節置換術後居家復能（虛構）' },
     scenario, followUp: nextSession, completedFollowUp: true, sessions, baselines, alerts, intake, agentLog: initialAgentLog, plan,
     weightKg: primaryWeightKg, sharedWith: ['family', 'care', 'coach', 'medical'], description: initialDescription,
+    ...primaryMeds,
   }, ...additional];
 }
 
@@ -601,6 +916,8 @@ export function initialState(seed: CaseSeed = demoCaseSeeds[0]): DemoState {
     timeline,
     agentLog: [...seed.agentLog],
     versions: [initial],
+    medications: [...seed.medications],
+    medicationLogs: [...seed.medicationLogs],
   };
 }
 
@@ -635,6 +952,13 @@ export type Demo = {
   withCase<T>(fn: (tx: Db, state: Readonly<DemoState>) => Promise<T>): Promise<T>;
   verify(request: VerifyRequest): Promise<VerifyResult>;
   recordSessions(entries: SessionDraft[], guard?: Guard): Promise<DemoSnapshot>;
+  recordMedicationLog(
+    draft: MedicationLogDraft,
+    recordedBy: string,
+    nowIso: string,
+    guard?: Guard,
+    options?: { demoSwitch?: boolean },
+  ): Promise<DemoSnapshot>;
   logAgent(entry: Omit<AgentEntry, 'id'>, guard?: Guard): Promise<DemoSnapshot>;
 };
 
@@ -669,6 +993,8 @@ export function snapshot(state: Readonly<DemoState>, seed: CaseSeed = demoCaseSe
     help: state.help,
     timeline: [...state.timeline].sort((left, right) => right.time.localeCompare(left.time)),
     versions: state.versions.map(({ view }) => view),
+    medications: state.medications,
+    medicationLogs: state.medicationLogs,
   };
 }
 
@@ -769,16 +1095,25 @@ function recordSessions(state: DemoState, entries: SessionDraft[], seed: CaseSee
     seen.add(key);
   }
   let sequence = nextSequence(state.sessions);
+  let intakeSeq = [...intake, ...state.extraIntake].reduce((max, item) => {
+    const match = /^INT-(\d+)$/.exec(item.id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  let alertSeq = [...alerts, ...state.extraAlerts].reduce((max, item) => {
+    const match = /^ALT-(\d+)$/.exec(item.id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
   const created: Session[] = [];
   const newIntake: IntakeRecord[] = [];
   const newAlerts: SafetyAlert[] = [];
   for (const entry of entries) {
     const session = loggedSession(entry, sequence, seed);
     sequence += 1;
+    intakeSeq += 1;
     created.push(session);
     const receivedAt = `${entry.date}T${entry.time}:00+08:00`;
     newIntake.push({
-      id: `INT-${String(intake.length + state.extraIntake.length + newIntake.length + 1).padStart(2, '0')}`,
+      id: `INT-${String(intakeSeq).padStart(2, '0')}`,
       receivedAt,
       device: session.source,
       sessionId: session.id,
@@ -789,8 +1124,9 @@ function recordSessions(state: DemoState, entries: SessionDraft[], seed: CaseSee
       display: '三類報表使用同一場次編號、運動分鐘與缺測狀態',
     });
     if (entry.bpm !== null && entry.bpm > plan.bpmCeiling) {
+      alertSeq += 1;
       newAlerts.push({
-        id: `ALT-${String(alerts.length + state.extraAlerts.length + newAlerts.length + 1).padStart(2, '0')}`,
+        id: `ALT-${String(alertSeq).padStart(2, '0')}`,
         sessionId: session.id,
         time: receivedAt,
         level: 'watch',
@@ -806,6 +1142,74 @@ function recordSessions(state: DemoState, entries: SessionDraft[], seed: CaseSee
   state.focusSessionId = created.at(-1)?.id ?? state.focusSessionId;
   state.extraIntake.push(...newIntake);
   state.extraAlerts.push(...newAlerts);
+}
+
+function nextMedicationLogId(logs: readonly MedicationLogEntry[]): string {
+  const maxSeq = logs.reduce((max, item) => {
+    const match = /^MLOG-(\d+)$/.exec(item.id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `MLOG-${String(maxSeq + 1).padStart(2, '0')}`;
+}
+
+function recordMedicationLog(
+  state: DemoState,
+  draft: MedicationLogDraft,
+  recordedBy: string,
+  nowIso: string,
+  options?: { demoSwitch?: boolean },
+) {
+  const med = state.medications.find((item) => item.id === draft.medicationId && item.active);
+  if (!med) {
+    throw new DemoError(400, '找不到對應的現行用藥項目。');
+  }
+  if (med.scheduledTimes.length > 0 && !med.scheduledTimes.includes(draft.scheduledTime)) {
+    throw new DemoError(400, '服藥時段須符合現行醫囑排程時段。');
+  }
+  const todayTaipei = taipeiDateIso(Date.parse(nowIso));
+  let maxAllowedDate = todayTaipei;
+  if (options?.demoSwitch !== false) {
+    const anchorDates = [
+      '2026-11-20',
+      ...state.sessions.map((item) => item.date),
+      ...state.medicationLogs.map((item) => item.date),
+    ];
+    for (const date of anchorDates) {
+      if (date > maxAllowedDate) maxAllowedDate = date;
+    }
+  }
+  if (draft.date > maxAllowedDate) {
+    throw new DemoError(400, `服藥日期不可晚於允許之最新日期（${maxAllowedDate}）。`);
+  }
+  const duplicate = state.medicationLogs.some(
+    (entry) =>
+      entry.medicationId === draft.medicationId &&
+      entry.date === draft.date &&
+      entry.scheduledTime === draft.scheduledTime,
+  );
+  if (duplicate) {
+    throw new DemoError(409, '該時段已登錄服藥紀錄');
+  }
+  const entry: MedicationLogEntry = {
+    id: nextMedicationLogId(state.medicationLogs),
+    medicationId: draft.medicationId,
+    date: draft.date,
+    scheduledTime: draft.scheduledTime,
+    status: draft.status,
+    loggedAt: nowIso,
+    recordedBy,
+    note: draft.note?.trim() ? draft.note.trim() : null,
+  };
+  state.medicationLogs.push(entry);
+  // 日誌防洩漏不變量：timeline_events 禁止寫入藥名、劑量或使用者 note
+  const taipeiTime = new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 19) + '+08:00';
+  record(
+    state,
+    taipeiTime,
+    recordedBy,
+    '已更新服藥狀態紀錄',
+    '新增一筆服藥執行狀態紀錄（明細見授權用藥紀錄）。',
+  );
 }
 
 function applyAction(state: DemoState, request: ActionRequest, seed: CaseSeed) {
@@ -893,6 +1297,8 @@ export async function createDemo({ db, caseId = 'CP-001' }: DemoOptions): Promis
       return verify((await loadDemo(tx, caseId)).state, request, template.scenario);
     }),
     recordSessions: (entries, guard) => write((state, seed) => recordSessions(state, entries, seed), guard),
+    recordMedicationLog: (draft, recordedBy, nowIso, guard, options) =>
+      write((state) => recordMedicationLog(state, draft, recordedBy, nowIso, options), guard),
     logAgent: (entry, guard) => write((state) => log(state, entry.time, entry.agent, entry.kind, entry.title, entry.detail), guard),
   };
 }

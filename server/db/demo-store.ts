@@ -1,4 +1,17 @@
-import type { AgentEntry, CareTask, HelpRequest, IntakeRecord, SafetyAlert, Session, TimelineEntry, Version } from '../../shared/demo.js';
+import type {
+  AgentEntry,
+  CareTask,
+  ClinicalIndicatorKey,
+  HelpRequest,
+  IntakeRecord,
+  MedicationExerciseFlag,
+  MedicationItem,
+  MedicationLogEntry,
+  SafetyAlert,
+  Session,
+  TimelineEntry,
+  Version,
+} from '../../shared/demo.js';
 import { ensureCase } from './cases.js';
 import type { Db } from './db.js';
 
@@ -20,18 +33,22 @@ export type DemoState = {
   timeline: TimelineEntry[]; // 寫入順序（舊到新），顯示倒序在 demo.ts 排
   agentLog: AgentEntry[]; // 寫入順序
   versions: StoredVersion[]; // 新到舊
+  medications: MedicationItem[]; // 寫入順序（舊到新）
+  medicationLogs: MedicationLogEntry[]; // 寫入順序（舊到新）
 };
 
 /** 載入當下的長度與 task、help 的副本，saveDemo 靠它算出「新增了哪些列」。 */
 export type Base = {
   sessions: number; extraIntake: number; extraAlerts: number;
   timeline: number; agentLog: number; versions: number;
+  medications: number; medicationLogs: number;
   task: CareTask | null; help: HelpRequest | null;
 };
 export type Loaded = { state: DemoState; base: Base };
 
 const emptyBase: Base = {
-  sessions: 0, extraIntake: 0, extraAlerts: 0, timeline: 0, agentLog: 0, versions: 0, task: null, help: null,
+  sessions: 0, extraIntake: 0, extraAlerts: 0, timeline: 0, agentLog: 0, versions: 0,
+  medications: 0, medicationLogs: 0, task: null, help: null,
 };
 
 type Row = Record<string, unknown>;
@@ -85,6 +102,23 @@ async function writeRows(tx: Db, caseId: string, state: DemoState, base: Base) {
       envelope.care?.id ?? null, envelope.care?.status ?? null, envelope.care?.report ?? null,
       envelope.care?.owner ?? null, envelope.care?.due ?? null,
     ]);
+  await insertOldestFirst(tx, state.medications, base.medications,
+    `insert into case_medications (case_id, id, name, generic_name, category, category_label, dose, frequency,
+       scheduled_times, indication, prescribed_by, active, exercise_flags, exercise_guidance, linked_indicators, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    (item) => [
+      caseId, item.id, item.name, item.genericName ?? '', item.category, item.categoryLabel,
+      item.dose ?? '', item.frequency ?? '', JSON.stringify(item.scheduledTimes),
+      item.indication ?? '', item.prescribedBy ?? '', item.active,
+      JSON.stringify(item.exerciseFlags), item.exerciseGuidance, JSON.stringify(item.linkedIndicators),
+    ]);
+  await insertOldestFirst(tx, state.medicationLogs, base.medicationLogs,
+    `insert into medication_logs (case_id, id, medication_id, log_date, scheduled_time, status, logged_at, recorded_by, note, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    (item) => [
+      caseId, item.id, item.medicationId, item.date, item.scheduledTime,
+      item.status, item.loggedAt, item.recordedBy, item.note,
+    ]);
   if (JSON.stringify(state.task) !== JSON.stringify(base.task)) {
     if (!state.task) throw new Error('待辦不能被刪除；重設要用 resetDemo');
     await tx.query(
@@ -119,8 +153,8 @@ export async function seedDemo(
 /** 在已確保個案存在的交易內，只有認領成功才寫入示範資料。 */
 export async function seedDemoIn(tx: Db, caseId: string, state: DemoState, person?: SeedPerson): Promise<boolean> {
   const claimed = await tx.query(
-    `insert into case_state (case_id, salt, source_digest, template_id, focus_session_id)
-     values ($1, $2, $3, $4, $5) on conflict do nothing returning case_id`,
+    `insert into case_state (case_id, salt, source_digest, template_id, focus_session_id, medications_seeded)
+     values ($1, $2, $3, $4, $5, true) on conflict do nothing returning case_id`,
     [caseId, state.salt, state.sourceDigest, person?.id ?? 'CP-001', state.focusSessionId],
   );
   if (claimed.length === 0) return false;
@@ -129,6 +163,38 @@ export async function seedDemoIn(tx: Db, caseId: string, state: DemoState, perso
       [caseId, person.name, person.age]);
   }
   await writeRows(tx, caseId, state, emptyBase);
+  return true;
+}
+
+/** 舊庫升級專用：僅於 medications_seeded = false 時補種用藥與服藥紀錄，0 用藥個案亦標記為 true 不重跑。 */
+export async function backfillMedicationsIn(
+  tx: Db, caseId: string, medications: readonly MedicationItem[], medicationLogs: readonly MedicationLogEntry[],
+): Promise<boolean> {
+  const claimed = await tx.query(
+    `update case_state set medications_seeded = true
+     where case_id = $1 and medications_seeded = false returning case_id`,
+    [caseId],
+  );
+  if (claimed.length === 0) return false;
+  await insertOldestFirst(tx, medications, 0,
+    `insert into case_medications (case_id, id, name, generic_name, category, category_label, dose, frequency,
+       scheduled_times, indication, prescribed_by, active, exercise_flags, exercise_guidance, linked_indicators, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     on conflict (case_id, id) do nothing`,
+    (item) => [
+      caseId, item.id, item.name, item.genericName ?? '', item.category, item.categoryLabel,
+      item.dose ?? '', item.frequency ?? '', JSON.stringify(item.scheduledTimes),
+      item.indication ?? '', item.prescribedBy ?? '', item.active,
+      JSON.stringify(item.exerciseFlags), item.exerciseGuidance, JSON.stringify(item.linkedIndicators),
+    ]);
+  await insertOldestFirst(tx, medicationLogs, 0,
+    `insert into medication_logs (case_id, id, medication_id, log_date, scheduled_time, status, logged_at, recorded_by, note, seq)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     on conflict (case_id, id) do nothing`,
+    (item) => [
+      caseId, item.id, item.medicationId, item.date, item.scheduledTime,
+      item.status, item.loggedAt, item.recordedBy, item.note,
+    ]);
   return true;
 }
 
@@ -213,13 +279,42 @@ export async function loadDemo(db: Db, caseId: string): Promise<Loaded> {
     };
   });
 
+  const medications = (await rows(db, 'case_medications', caseId)).map((row): MedicationItem => ({
+    id: row.id as string,
+    name: row.name as string,
+    genericName: row.generic_name as string,
+    category: row.category as MedicationItem['category'],
+    categoryLabel: row.category_label as string,
+    dose: row.dose as string,
+    frequency: row.frequency as string,
+    scheduledTimes: JSON.parse(row.scheduled_times as string) as string[],
+    indication: row.indication as string,
+    prescribedBy: row.prescribed_by as string,
+    active: Boolean(row.active),
+    exerciseFlags: JSON.parse(row.exercise_flags as string) as MedicationExerciseFlag[],
+    exerciseGuidance: row.exercise_guidance as string,
+    linkedIndicators: JSON.parse(row.linked_indicators as string) as ClinicalIndicatorKey[],
+  }));
+  const medicationLogs = (await rows(db, 'medication_logs', caseId)).map((row): MedicationLogEntry => ({
+    id: row.id as string,
+    medicationId: row.medication_id as string,
+    date: row.log_date as string,
+    scheduledTime: row.scheduled_time as string,
+    status: row.status as MedicationLogEntry['status'],
+    loggedAt: row.logged_at as string | null,
+    recordedBy: row.recorded_by as string,
+    note: row.note as string | null,
+  }));
+
   const state: DemoState = {
     salt: header.salt, sourceDigest: header.source_digest, focusSessionId: header.focus_session_id,
     sessions, extraIntake, extraAlerts, task, help, timeline, agentLog, versions,
+    medications, medicationLogs,
   };
   const base: Base = {
     sessions: sessions.length, extraIntake: extraIntake.length, extraAlerts: extraAlerts.length,
     timeline: timeline.length, agentLog: agentLog.length, versions: versions.length,
+    medications: medications.length, medicationLogs: medicationLogs.length,
     task: task ? { ...task } : null, help: help ? { ...help } : null,
   };
   return { state, base };
@@ -230,7 +325,7 @@ export async function loadDemo(db: Db, caseId: string): Promise<Loaded> {
  * 任何集合比載入時短、或 salt／sourceDigest 變了，丟 Error（沒有任何路徑會這樣做，是未來改動的保護）。
  */
 export async function saveDemo(tx: Db, caseId: string, { state, base }: Loaded): Promise<void> {
-  const shrunk = (['sessions', 'extraIntake', 'extraAlerts', 'timeline', 'agentLog', 'versions'] as const)
+  const shrunk = (['sessions', 'extraIntake', 'extraAlerts', 'timeline', 'agentLog', 'versions', 'medications', 'medicationLogs'] as const)
     .filter((name) => state[name].length < base[name]);
   if (shrunk.length) throw new Error(`狀態集合變短，拒絕寫回：${shrunk.join('、')}`);
   const [header] = await tx.query<{ salt: string; source_digest: string }>(
@@ -244,15 +339,16 @@ export async function saveDemo(tx: Db, caseId: string, { state, base }: Loaded):
 
 const activityTables = [
   'record_versions', 'agent_log_entries', 'timeline_events', 'help_requests', 'care_tasks',
-  'extra_alerts', 'extra_intake', 'exercise_sessions',
+  'extra_alerts', 'extra_intake', 'medication_logs', 'case_medications', 'exercise_sessions',
 ] as const;
 
 /** 依子表→父表順序 delete 該個案所有活動列，再寫入 fresh。reviews 由 on delete cascade 清除。必須在交易內。 */
 export async function resetDemo(tx: Db, caseId: string, fresh: DemoState): Promise<void> {
   for (const table of activityTables) await tx.query(`delete from ${table} where case_id = $1`, [caseId]);
   await tx.query(
-    `insert into case_state (case_id, salt, source_digest, focus_session_id) values ($1, $2, $3, $4)
-     on conflict (case_id) do update set salt = excluded.salt, source_digest = excluded.source_digest, focus_session_id = excluded.focus_session_id`,
+    `insert into case_state (case_id, salt, source_digest, focus_session_id, medications_seeded) values ($1, $2, $3, $4, true)
+     on conflict (case_id) do update set salt = excluded.salt, source_digest = excluded.source_digest,
+       focus_session_id = excluded.focus_session_id, medications_seeded = true`,
     [caseId, fresh.salt, fresh.sourceDigest, fresh.focusSessionId],
   );
   await writeRows(tx, caseId, fresh, emptyBase);

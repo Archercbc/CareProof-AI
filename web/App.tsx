@@ -16,13 +16,14 @@ import { MedicalReport } from './MedicalReport';
 import { findPage, homePage, rolePages, type PageId } from './pages';
 import { StaffAgentPage } from './StaffAgentPage';
 import { ElderBody, ElderHistory, ElderToday, FamilyOverview, FamilyWeekly } from './ReportViews';
+import { latestFirst } from './sessionAnalytics';
 import { AgentLog, DataFlow } from './ShowcasePages';
 import { Sidebar } from './Sidebar';
 import { SignIn, Wordmark, signInAccount } from './SignIn';
 import { demoPasswords } from './demoAccounts';
 import { accessToken, requireSupabase, signOutLocal } from './supabase';
 import { roles, Seal, SkeletonPage } from './ui';
-import { CareQueue, CareSafety, CareService, MedicalClinical, MedicalLedger } from './WorkflowViews';
+import { CareQueue, CareSafety, CareService, MedicalClinical, MedicalLedger, MedicalMedications } from './WorkflowViews';
 
 type CaseState = 'loading' | 'ready' | 'unlinked' | 'failed';
 const curtainMinimum = 900;
@@ -78,6 +79,7 @@ export function App() {
   }
 
   async function signOut() {
+    if (transition.current) return;
     transition.current = true;
     try {
       await signOutLocal();
@@ -335,10 +337,13 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   }
 
   async function signOut() {
-    await perform(onSignOut);
+    await onSignOut();
   }
 
   function move(next: PageId, section?: 'care-handoff-report') {
+    if (page === 'medical-ledger' && next !== 'medical-ledger') {
+      setReviewDraft('');
+    }
     setPage(next);
     setSectionToOpen(section);
     setError('');
@@ -350,12 +355,22 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   const session = snapshot?.sessions.find((item) => item.id === snapshot.scenarioSessionId);
   const keepFamilyEditor = page === 'family-reminders' && caseState === 'failed' && !!snapshot;
   const mayManage = team !== null && team?.links.some((link) => link.status === 'active' && link.scopes.includes('reminder-manage'));
-  const exerciseAccess = team?.links.find((link) => link.status === 'active' && link.account.id === account.id && link.scopes.includes('exercise-summary'));
+  const currentLink = team?.links.find((link) => link.status === 'active' && link.account.id === account.id);
+  const exerciseAccess = currentLink && currentLink.scopes.includes('exercise-summary') ? currentLink : undefined;
   const exerciseAccessKey = exerciseAccess && `${exerciseAccess.id}:${exerciseAccess.scopes.join(',')}`;
-  const medicalId = pickedSessionId && snapshot?.sessions.some((item) => item.id === pickedSessionId)
-    ? pickedSessionId
-    : snapshot?.versionSessionId;
-  const medicalSession = snapshot?.sessions.find((item) => item.id === medicalId) ?? session;
+  const versionSession = snapshot?.sessions.find((item) => item.id === snapshot.versionSessionId);
+  const latestSession = snapshot?.sessions.length ? latestFirst(snapshot.sessions)[0] : undefined;
+  const hasVersionAlert = Boolean(
+    versionSession && (
+      versionSession.stoppedEarly ||
+      versionSession.gap ||
+      snapshot?.alerts.some((alert) => alert.sessionId === versionSession.id)
+    ),
+  );
+  const defaultMedicalSession = hasVersionAlert ? versionSession : (latestSession ?? versionSession ?? session);
+  const medicalSession = (pickedSessionId && snapshot?.sessions.find((item) => item.id === pickedSessionId))
+    || defaultMedicalSession;
+  const ledgerSession = versionSession ?? medicalSession ?? null;
   const entry = findPage(page);
   // 這些頁面自帶主視覺或標題，不另外顯示頁首
   const heroPage = page === 'elder-today' || page === 'elder-reminders' || page === 'family-overview'
@@ -379,7 +394,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
     section?.focus({ preventScroll: true });
   }, [caseState, page, sectionToOpen]);
 
-  const agentFocus = caseState === 'ready' && snapshot && page === agentId
+  const agentFocus = caseState === 'ready' && snapshot && page === agentId && role !== 'medical'
     ? <AgentFocus role={role} snapshot={snapshot} caseId={caseId} onNavigate={move} onAccessLost={handleAccessError} />
     : null;
 
@@ -424,11 +439,13 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
           <p role="status">{team ? '目前的分享範圍未包含運動摘要。' : '尚未確認運動資料的分享範圍。'}</p>
           {!team && <button className="button button--outline" type="button" onClick={refreshExerciseAccess}>重新確認</button>}
         </section>;
-      case 'medical-clinical': return medicalSession && <MedicalClinical
+      case 'medical-clinical': return <MedicalClinical
         snapshot={snapshot}
         caseId={caseId}
-        sessionId={medicalSession.id}
+        sessionId={medicalSession?.id ?? ''}
+        link={currentLink}
         onSelect={setPickedSessionId}
+        onOpenMedications={() => move('medical-medications')}
         onOpenLedger={() => move('medical-ledger')}
         onOpenReport={() => move('medical-report')}
         onHandoffReview={(targetSessionId, draft) => {
@@ -439,8 +456,15 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
         onRefreshWorkspace={() => void loadWorkspace()}
         onAccessLost={handleAccessError}
       />;
-      case 'medical-report': return <MedicalReport snapshot={snapshot} link={team?.links.find((item) => item.status === 'active')} onOpenClinical={() => move('medical-clinical')} onOpenLedger={() => move('medical-ledger')} />;
-      case 'medical-ledger': return medicalSession && <MedicalLedger snapshot={snapshot} session={medicalSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} initialDraft={reviewDraft} onConsumeDraft={() => setReviewDraft('')} />;
+      case 'medical-medications': return <MedicalMedications
+        snapshot={snapshot}
+        onJumpToClinical={(targetSessionId) => {
+          setPickedSessionId(targetSessionId);
+          move('medical-clinical');
+        }}
+      />;
+      case 'medical-report': return <MedicalReport snapshot={snapshot} link={currentLink} onOpenClinical={() => move('medical-clinical')} onOpenLedger={() => move('medical-ledger')} />;
+      case 'medical-ledger': return <MedicalLedger snapshot={snapshot} session={ledgerSession} verify={verify} busy={busy} review={review} onSelectSession={setPickedSessionId} initialDraft={reviewDraft} onConsumeDraft={() => setReviewDraft('')} />;
       case 'flow': return <DataFlow snapshot={snapshot} />;
       case 'agents': return <AgentLog snapshot={snapshot} />;
       default: return null;
@@ -476,7 +500,7 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
                 <h1>{entry.title}</h1>
                 <p className="page-head__lead">{entry.lead}</p>
               </div>
-              {snapshot && !friendly && (
+              {snapshot && !friendly && role !== 'medical' && (
                 <div className="case-tag"><span className="team-avatar"><Icon name="elder" size={20} /></span><span><strong>{snapshot.person.name}</strong><small>{snapshot.person.age} 歲・{snapshot.person.condition}</small></span></div>
               )}
             </header>

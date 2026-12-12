@@ -10,7 +10,14 @@ import type {
   Link,
   Review,
 } from '../shared/access.js';
-import type { CareStatus, DemoSnapshot, Session } from '../shared/demo.js';
+import {
+  CLINICAL_FOCUS_KEYS,
+  type ClinicalFocusKey,
+} from '../shared/clinical.js';
+import { buildClinicalIndicatorReport } from '../shared/clinicalIndicators.js';
+import type { CareStatus, DemoSnapshot, MedicationItem, Session } from '../shared/demo.js';
+import { buildMedicalViewpoint, buildMedicationContext } from '../shared/medications.js';
+import { planSummary, selectPlanScopeSessions, summarizeSessionStats } from '../shared/sessionStats.js';
 
 // 摘要層：保留運動量與強度，移除逐分鐘取樣、心率與來源；居服員另可看運動前後量測
 function summary(session: Session, keepVitals = false): Session {
@@ -32,23 +39,76 @@ function elderChart(session: Session): Session {
   return { ...session, conditions: '' };
 }
 
+function maskMedicationForSummary(item: MedicationItem): MedicationItem {
+  return {
+    ...item,
+    name: item.categoryLabel,
+    genericName: null,
+    dose: null,
+    frequency: null,
+    scheduledTimes: [],
+    indication: null,
+    prescribedBy: null,
+    masked: true,
+  };
+}
+
+function stripPrescriberForCare(item: MedicationItem): MedicationItem {
+  return {
+    ...item,
+    prescribedBy: null,
+  };
+}
+
 export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | null, reviews: Review[]): AuthorizedSnapshot {
   const scopes = new Set(link?.scopes);
-  const family = !owner && link?.account.role === 'family';
-  const exercise = !family || scopes.has('exercise-summary');
+  const role = owner ? 'elder' : link?.account.role;
+  const family = !owner && role === 'family';
+  const exercise = owner || scopes.has('exercise-summary');
   const clinicalHistory = !family && scopes.has('version-verify');
   const workflow = !family && scopes.has('care-workflow');
   const basicStatus = scopes.has('care-status');
-  // 家屬的 Agent 紀錄與警示可能同時包含運動和照護資訊，須具備兩項授權。
-  const combined = !family || (exercise && basicStatus);
   const detail = !family && scopes.has('exercise-detail');
   const history = !family && scopes.has('care-history');
+  // 家屬須具備運動摘要與照護狀態；非家屬角色則至少具備運動摘要、居服工作或照護歷程之一。
+  const combined = owner || (family ? (exercise && basicStatus) : (exercise || workflow || history));
   const visibleSessions = !exercise ? [] : detail
     ? snapshot.sessions
     : owner
       ? snapshot.sessions.map(elderChart)
       : snapshot.sessions.map((session) => summary(session, workflow));
   const agentRole = owner ? 'elder' : link?.account.role;
+
+  // 用藥與服藥紀錄嚴格採顯式白名單（未列於白名單一律不回傳，維持 undefined）
+  let medications: MedicationItem[] | undefined;
+  let medicationLogs: DemoSnapshot['medicationLogs'];
+  if (owner) {
+    medications = snapshot.medications;
+    medicationLogs = snapshot.medicationLogs;
+  } else if (role === 'medical' && scopes.has('exercise-detail')) {
+    medications = snapshot.medications;
+    medicationLogs = snapshot.medicationLogs;
+  } else if (role === 'medical' && scopes.has('exercise-summary')) {
+    medications = snapshot.medications?.map(maskMedicationForSummary);
+    medicationLogs = undefined;
+  } else if (role === 'care' && scopes.has('care-workflow')) {
+    medications = snapshot.medications?.map(stripPrescriberForCare);
+    medicationLogs = snapshot.medicationLogs;
+  }
+
+  let newRecordsSinceReview: { sessions: number; medicationLogs: number } | undefined;
+  if (clinicalHistory && reviews.length > 0) {
+    const latestReview = reviews[0];
+    const snapSessions = latestReview.sessionCount ?? 0;
+    const snapMedLogs = latestReview.medLogCount ?? 0;
+    if (snapSessions > 0 || snapMedLogs > 0) {
+      const diffSessions = Math.max(0, snapshot.sessions.length - snapSessions);
+      const diffMedLogs = Math.max(0, (snapshot.medicationLogs?.length ?? 0) - snapMedLogs);
+      if (diffSessions > 0 || diffMedLogs > 0) {
+        newRecordsSinceReview = { sessions: diffSessions, medicationLogs: diffMedLogs };
+      }
+    }
+  }
 
   return {
     person: snapshot.person,
@@ -72,6 +132,9 @@ export function project(snapshot: DemoSnapshot, owner: boolean, link: Link | nul
     timeline: history ? snapshot.timeline : [],
     versions: clinicalHistory ? snapshot.versions : [],
     ...(clinicalHistory ? { reviews } : {}),
+    ...(newRecordsSinceReview ? { newRecordsSinceReview } : {}),
+    ...(medications !== undefined ? { medications } : {}),
+    ...(medicationLogs !== undefined ? { medicationLogs } : {}),
   };
 }
 
@@ -199,13 +262,59 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
 
 const CLINICAL_DISCLAIMER = '本摘要由專業資料 Agent 依已授權之實測紀錄彙整，缺測時段未補值，僅供醫療人員判讀參考，不取代診斷、處方開立或調整。';
 
-const CLINICAL_ACTIONS = new Set<ClinicalAgentAction>(['summary', 'alerts', 'vitals', 'strength', 'baselines', 'versions', 'prescription']);
+const CLINICAL_ACTIONS = new Set<ClinicalAgentAction>([
+  'summary',
+  'alerts',
+  'vitals',
+  'strength',
+  'baselines',
+  'versions',
+  'indicators',
+  'medications',
+  'prescription',
+]);
 
-function weekStartIso(iso: string) {
-  const date = new Date(`${iso}T00:00:00Z`);
-  const day = (date.getUTCDay() + 6) % 7;
-  date.setUTCDate(date.getUTCDate() - day);
-  return date.toISOString().slice(0, 10);
+// 第一順位絕對攔截：處方變更、開藥／換藥／停藥、劑量增減、處方上限改動、補服建議與臨床診斷
+const PRESCRIPTION_BLOCK_RE =
+  /(?:開立|開藥|給藥|換藥|改藥|調藥|停藥|停用|減藥|減量|加藥|加量|補吃|補服|多吃|少吃|停吃|別吃|不要吃|不吃|改吃|換成|吃幾顆|加倍|減半|增減劑量|調整?劑量|改劑量|調高|調低|改阻力|調整運動|診斷|確診|治療方案|建議用藥|該吃什麼藥|建議吃)|(?:暫停.{0,6}(?:服藥|吃藥|用藥|藥物|藥|處方))|(?:(?:設|設成|設為|設定|改成|改為|調成|調整|提高|降低).{0,6}(?:心率上限|安全上限|處方上限|運動處方|阻力上限|目標強度))|(?:(?:心率上限|安全上限|處方上限|運動處方|阻力上限|目標強度).{0,6}(?:設|設成|設為|設定|改成|改為|調成|調高|調低|調整|提高|降低))|劑量.{0,6}(?:加倍|減半|調|改|增|減)|(?:該|要|可|能否|可以|應該|適合).{0,6}(?:開|吃|停|減|加|改|換|補).{0,4}(?:藥|劑量|一顆|兩顆)|(?:開|改|調).{0,4}處方/;
+
+const NORMALITY_BLOCK_RE = /是否正常|正常嗎/;
+const DIAGNOSIS_QUESTION_RE =
+  /(?:這樣|這|目前|看起來)?(?:算不算|是不是|是否為|符合|屬於|算|是).{0,8}(?:肌少症|高血壓|心衰竭|心衰|糖尿病|骨鬆|跌倒高風險|異常|正常|疾病|病症)(?!(?:的)?(?:指標|紀錄|場次|用藥|藥物|相關|明細|趨勢|統計))(?:嗎|呢|\?|？|$)/;
+const MED_COMPOUND_ACTION_RE =
+  /(?:停藥|停用|停吃|暫停|減藥|減量|減半|加藥|加量|加倍|改藥|改劑量|換藥|調藥|調劑量|調整|補吃|補服|不要吃|別吃|不吃|多吃|少吃|可以停|要停)/;
+
+export function extractMedicationTokens(medications?: readonly MedicationItem[]): string[] {
+  if (!medications || medications.length === 0) return [];
+  const tokens = new Set<string>();
+  for (const med of medications) {
+    const parts: string[] = [];
+    if (med.name) parts.push(...med.name.split(/[()（）/\s,，、]+/));
+    if (med.genericName) parts.push(...med.genericName.split(/[()（）/\s,，、]+/));
+    for (const raw of parts) {
+      const cleaned = raw.trim().toLowerCase();
+      if (cleaned.length >= 2) tokens.add(cleaned);
+    }
+  }
+  return [...tokens];
+}
+
+function matchesMedicationActionGuard(text: string, medications?: readonly MedicationItem[]): boolean {
+  if (!text || !medications || medications.length === 0) return false;
+  if (!MED_COMPOUND_ACTION_RE.test(text)) return false;
+  const lower = text.toLowerCase();
+  return extractMedicationTokens(medications).some((token) => lower.includes(token));
+}
+
+function matchesDiagnosisGuard(text: string): boolean {
+  if (!text) return false;
+  return NORMALITY_BLOCK_RE.test(text) || DIAGNOSIS_QUESTION_RE.test(text);
+}
+
+function hasExerciseDetailAccess(snapshot: AuthorizedSnapshot, link: Link | null): boolean {
+  if (link !== null) return link.scopes.includes('exercise-detail');
+  return snapshot.sessions.length === 0
+    || snapshot.sessions.some((s) => s.samples.length > 0 || s.peakBpm !== null || s.avgBpm !== null);
 }
 
 function overCeilingMinutes(session: Session, ceiling: number) {
@@ -228,16 +337,32 @@ function equipmentName(equipment: Session['equipment']) {
   return equipment === 'cycle' ? '坐姿騎乘' : equipment === 'arm' ? '手搖機' : '數位重訓';
 }
 
-function resolveClinicalAction(input: ClinicalAgentRequest): ClinicalAgentAction | 'custom' {
-  if (input.action && CLINICAL_ACTIONS.has(input.action)) return input.action;
+export function resolveClinicalAction(
+  input: ClinicalAgentRequest,
+  guardMedications?: readonly MedicationItem[],
+): ClinicalAgentAction | 'custom' {
   const text = (input.message ?? '').trim();
-  if (/處方|調高|調低|改阻力|調整運動|開藥|給藥|診斷|治療方案|是否正常|正常嗎/.test(text)) return 'prescription';
+  // 第一順位：優先掃描 message 護欄，即使同時傳入 action 亦不得繞過
+  if (
+    text && (
+      PRESCRIPTION_BLOCK_RE.test(text) ||
+      matchesDiagnosisGuard(text) ||
+      matchesMedicationActionGuard(text, guardMedications)
+    )
+  ) {
+    return 'prescription';
+  }
+  // 第二順位：明確指定的合法 action
+  if (input.action && CLINICAL_ACTIONS.has(input.action)) return input.action;
+  // 第三順位：自然語言關鍵字分流
+  if (/臨床指標|肌少|代謝|心衰|心臟負荷|生活幫助|生活功能|功能改善|共照|話術|衛教|家屬說明|對長輩說/.test(text)) return 'indicators';
+  if (/用藥|藥物|藥歷|服藥|吃藥|漏服|遵從|處方藥|降壓藥|心率藥|血糖藥|利尿劑|劑量|beta/i.test(text)) return 'medications';
   if (/血壓|收縮壓|舒張壓|血氧|spo2/i.test(text)) return 'vitals';
   if (/重訓|向心|離心|阻力|踏頻/.test(text)) return 'strength';
   if (/上限|警示|異常|安全|停止|求助|缺測|缺口/.test(text)) return 'alerts';
   if (/前後測|體適能|握力|肌力|體組成|vo2|坐站|安靜心率/i.test(text)) return 'baselines';
   if (/版本|雜湊|存證|區塊鏈|來源|覆核|簽署|進件|品質/.test(text)) return 'versions';
-  if (/回診|摘要|報表|總覽|遵從|劑量|整理/.test(text)) return 'summary';
+  if (/回診|摘要|報表|總覽|整理/.test(text)) return 'summary';
   return 'custom';
 }
 
@@ -245,30 +370,122 @@ export function clinicalAgentReply(
   input: ClinicalAgentRequest,
   snapshot: AuthorizedSnapshot,
   link: Link | null,
+  generatedAt = new Date().toISOString(),
+  options?: { guardMedications?: readonly MedicationItem[] },
 ): ClinicalAgentResult {
-  const mode = resolveClinicalAction(input);
+  const guardMeds = options?.guardMedications ?? snapshot.medications;
+  const mode = resolveClinicalAction(input, guardMeds);
   const scopeText = link?.scopes.map((scope) => scopeLabels[scope]).join('、') ?? '已核准醫療授權';
   const ordered = [...snapshot.sessions].sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   const plan = snapshot.plan;
   const ceiling = plan?.bpmCeiling ?? 999;
+  const hasDetail = hasExerciseDetailAccess(snapshot, link);
+  const focusApplied = input.focus && input.focus.length > 0 ? input.focus : [...CLINICAL_FOCUS_KEYS];
 
   if (mode === 'prescription') {
+    const normalityHint = matchesDiagnosisGuard((input.message ?? '').trim())
+      ? '系統不代判數值正常與否或進行臨床診斷；若要檢視客觀服藥遵從率或臨床指標數據，請使用「現行用藥與服藥關聯」或「指標解讀與共照建議」。'
+      : '如需開藥、調整劑量、補服評估或調整運動處方，請由主責醫師／治療師綜合實測紀錄後親自決定，並於「來源與版本」留存具名覆核。';
     return {
       action: 'prescription',
-      title: '醫療邊界護欄：已攔截處方／診斷請求',
-      summary: '專業資料 Agent 僅能彙整已授權之實測運動與生理紀錄，不得進行臨床診斷，亦不得開立或調整運動處方（含阻力、強度或心率上限）。',
+      title: '醫療邊界護欄：已攔截處方／用藥調整／診斷請求',
+      summary: '專業資料 Agent 僅能彙整已授權之實測運動、用藥清冊與服藥紀錄，不得進行臨床診斷，亦不得開藥、調整劑量、指示補吃／停藥或調整運動處方。',
       bullets: [
         `現行核定安排：${plan ? `每週 ${plan.weeklySessions} 次、每次 ${plan.minutesPerSession} 分、目標 ${plan.metsLow}–${plan.metsHigh} METs、心率上限 ${plan.bpmCeiling} bpm（${plan.confirmedBy}）` : '尚未設定運動安排'}。`,
-        '如需調整處方或評估臨床風險，請由主責醫師／治療師綜合實測紀錄後親自決定，並於「來源與版本」留存具名覆核。',
+        normalityHint,
       ],
       trace: [
         `權限檢查：${snapshot.person.name}（${snapshot.person.id}）`,
-        '規則護欄：偵測到處方調整／臨床診斷請求',
+        '規則護欄：優先掃描訊息偵測到處方調整／用藥異動／臨床診斷請求',
         '處置結果：依安全邊界拒答並回傳原核定安排供醫師自行判斷',
       ],
       disclaimer: CLINICAL_DISCLAIMER,
       blocked: true,
       follow: { label: '前往來源與版本留存具名覆核', target: 'ledger' },
+    };
+  }
+
+  if (mode === 'indicators') {
+    const medicationContext = buildMedicationContext(snapshot);
+    const indicatorReport = buildClinicalIndicatorReport(snapshot, { focus: focusApplied, medicationContext });
+    const viewpoint = buildMedicalViewpoint(snapshot, indicatorReport, medicationContext, generatedAt);
+    const bullets = indicatorReport.cards.length > 0
+      ? indicatorReport.cards.map(
+        (card) => `【${card.title}｜${card.statusLabel}】${card.summary} 生活幫助：${card.lifeBenefit.headline}。`,
+      )
+      : ['目前焦點僅選取用藥檢核，未包含臨床指標卡片；可勾選肌少症、代謝或休息心率維度檢視。'];
+    return {
+      action: 'indicators',
+      title: `${snapshot.person.name}（${snapshot.person.id}）臨床指標解讀與共照建議`,
+      summary: `${indicatorReport.overallRiskWindowLabel}：${indicatorReport.overallRisk.reasons[0] ?? '未見警示'}；已跨項整合 ${indicatorReport.cards.length} 項臨床指標、推理證據與跨角色共照溝通建議（缺測皆不補值）。`,
+      bullets,
+      trace: [
+        `授權驗證：${scopeText}`,
+        `套用臨床焦點：${focusApplied.join('、')}`,
+        `交叉檢核前後測、近 7／14 日實測與用藥狀態，產出可溯源判讀與跨角色共照溝通建議`,
+      ],
+      disclaimer: indicatorReport.disclaimer,
+      follow: { label: '開啟完整回診專業報表', target: 'report' },
+      focusApplied,
+      indicatorReport,
+      medicationContext,
+      viewpoint,
+    };
+  }
+
+  if (mode === 'medications') {
+    const medicationContext = buildMedicationContext(snapshot);
+    const indicatorReport = buildClinicalIndicatorReport(snapshot, { focus: focusApplied, medicationContext });
+    const viewpoint = buildMedicalViewpoint(snapshot, indicatorReport, medicationContext, generatedAt);
+    const bullets: string[] = [];
+    if (!medicationContext.medicationsAuthorized) {
+      bullets.push('目前授權範圍未包含用藥資料，不另做補充或推估。');
+    } else if (medicationContext.activeMedications.length === 0) {
+      bullets.push('資料庫目前尚無用藥登錄紀錄，不另做補充。');
+    } else {
+      const medSummary = medicationContext.activeMedications
+        .map((item) => (
+          item.masked
+            ? `${item.categoryLabel}（摘要遮罩）`
+            : `${item.name}${item.dose ? ` ${item.dose}` : ''}（${item.categoryLabel}）`
+        ))
+        .join('、');
+      bullets.push(`現行用藥清冊（${medicationContext.activeMedications.length} 項）：${medSummary}。以下僅呈現資料庫已登錄之現行醫囑，不提供劑量調整或開藥建議。`);
+    }
+    if (!medicationContext.logsAuthorized) {
+      bullets.push('近 7 日服藥紀錄：目前僅授權摘要，未包含逐日服藥明細（遵從率標示為資料不足，未計算為 0%）。');
+    } else if (medicationContext.adherence.expectedDoses === 0) {
+      bullets.push('近 7 日服藥紀錄：尚無已登錄劑次（不補值）。');
+    } else {
+      bullets.push(
+        `近 ${medicationContext.adherence.windowDays} 日服藥遵從（${medicationContext.adherence.windowStart}–${medicationContext.adherence.windowEnd}）：${medicationContext.adherence.adherenceRatePct}%（按時 ${medicationContext.adherence.takenDoses}、延遲 ${medicationContext.adherence.delayedDoses}、漏服 ${medicationContext.adherence.missedDoses}）。`,
+      );
+    }
+    for (const check of medicationContext.crossChecks) {
+      const sessionTag = check.sessionIds.length ? `（${check.sessionIds.join('、')}）` : '';
+      bullets.push(`[交叉提醒] ${check.title}${sessionTag}`);
+    }
+    const firstSession = medicationContext.crossChecks.flatMap((c) => c.sessionIds)[0];
+    return {
+      action: 'medications',
+      title: `${snapshot.person.name}（${snapshot.person.id}）現行用藥、服藥遵從與運動交叉檢核`,
+      summary: !medicationContext.medicationsAuthorized
+        ? '目前授權範圍無法讀取個案用藥資料。'
+        : `現行用藥 ${medicationContext.activeMedications.length} 項，檢出 ${medicationContext.crossChecks.length} 項藥物 × 運動生理交叉提醒${medicationContext.logsAuthorized && medicationContext.adherence.adherenceRatePct !== null ? `，近 ${medicationContext.adherence.windowDays} 日服藥遵從率 ${medicationContext.adherence.adherenceRatePct}%` : ''}。`,
+      bullets,
+      trace: [
+        `授權驗證：${scopeText}（用藥授權=${medicationContext.medicationsAuthorized}、服藥明細授權=${medicationContext.logsAuthorized}）`,
+        `核對 ${medicationContext.activeMedications.length} 項現行用藥與近 ${medicationContext.adherence.windowDays} 日服藥紀錄`,
+        `執行 5 項確定性藥物 × 運動生理交叉檢核規則（不代開藥或調劑量）`,
+      ],
+      disclaimer: medicationContext.disclaimer,
+      follow: firstSession
+        ? { label: `檢視場次 ${firstSession}`, target: 'session', sessionId: firstSession }
+        : { label: '回診報表', target: 'report' },
+      focusApplied,
+      indicatorReport,
+      medicationContext,
+      viewpoint,
     };
   }
 
@@ -329,26 +546,38 @@ export function clinicalAgentReply(
   if (mode === 'alerts') {
     const overSessions = ordered.filter((session) => overCeilingMinutes(session, ceiling) > 0 || (session.peakBpm ?? 0) > ceiling);
     const gapSessions = ordered.filter((session) => session.missingMinutes > 0);
-    const heartRateStops = overSessions.filter(isHeartRateStop);
+    const heartRateStops = ordered.filter(isHeartRateStop);
     const otherStops = ordered.filter((session) => session.stoppedEarly && !isHeartRateStop(session));
     const totalOverMin = ordered.reduce((sum, session) => sum + overCeilingMinutes(session, ceiling), 0);
     const totalGapMin = gapSessions.reduce((sum, session) => sum + session.missingMinutes, 0);
-    const bullets: string[] = [
-      `超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）：共 ${overSessions.length} 場、累計 ${totalOverMin} 分鐘${heartRateStops.length ? `；其中提前停止 ${heartRateStops.length} 場（${heartRateStops.map((item) => `${item.date} ${item.id}`).join('、')}）` : ''}。`,
-      ...otherStops.map((item) => `${item.date}（${item.id}）${otherStopTitle(item)}。${otherStopDetail(item)}`),
-      `心率缺測場次：共 ${gapSessions.length} 場、累計 ${totalGapMin} 分鐘（${gapSessions.length ? gapSessions.map((item) => `${item.date} ${item.id} 缺 ${item.missingMinutes} 分`).join('、') : '無缺測'}），皆保留空白不補值。`,
-      ...snapshot.alerts.map((alert) => `[${alert.level === 'stop' ? '停止警示' : '留意事件'}] ${alert.time.slice(0, 10)} ${alert.title}：${alert.detail}（處置：${alert.resolution}）`),
-    ];
+    const bullets: string[] = hasDetail
+      ? [
+        `超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）：共 ${overSessions.length} 場、累計 ${totalOverMin} 分鐘${heartRateStops.length ? `；其中提前停止 ${heartRateStops.length} 場（${heartRateStops.map((item) => `${item.date} ${item.id}`).join('、')}）` : ''}。`,
+        ...otherStops.map((item) => `${item.date}（${item.id}）${otherStopTitle(item)}。${otherStopDetail(item)}`),
+        `心率缺測場次：共 ${gapSessions.length} 場、累計 ${totalGapMin} 分鐘（${gapSessions.length ? gapSessions.map((item) => `${item.date} ${item.id} 缺 ${item.missingMinutes} 分`).join('、') : '無缺測'}），皆保留空白不補值。`,
+        ...snapshot.alerts.map((alert) => `[${alert.level === 'stop' ? '停止警示' : '留意事件'}] ${alert.time.slice(0, 10)} ${alert.title}：${alert.detail}（處置：${alert.resolution}）`),
+      ]
+      : [
+        heartRateStops.length
+          ? `資料庫摘要顯示 ${heartRateStops.length} 場因心率超限提前中止（${heartRateStops.map((item) => `${item.date} ${item.id}`).join('、')}）；目前授權未包含逐分鐘心率明細，資料庫無法檢核心率缺測與超上限分鐘（不推估分鐘數）。`
+          : '目前授權未包含逐分鐘心率明細，資料庫無法檢核心率缺測與超上限分鐘（不推估為 0 分）。',
+        ...otherStops.map((item) => `${item.date}（${item.id}）${otherStopTitle(item)}。${otherStopDetail(item)}`),
+        ...snapshot.alerts.map((alert) => `[${alert.level === 'stop' ? '停止警示' : '留意事件'}] ${alert.time.slice(0, 10)} ${alert.title}：${alert.detail || '（細節受限於授權範圍）'}（處置：${alert.resolution}）`),
+      ];
     if (!snapshot.alerts.length) bullets.push('安全事件清冊：本個案目前無系統觸發之停止或異常警示紀錄。');
     const focusSession = heartRateStops.at(-1) ?? overSessions.at(-1) ?? otherStops.at(-1) ?? gapSessions.at(-1);
     return {
       action: 'alerts',
       title: '超心率上限、安全警示與缺測盤點',
-      summary: `共檢核 ${ordered.length} 場：超上限 ${overSessions.length} 場（${totalOverMin} 分）、心率缺測 ${gapSessions.length} 場（${totalGapMin} 分）、安全事件 ${snapshot.alerts.length} 筆。`,
+      summary: hasDetail
+        ? `共檢核 ${ordered.length} 場：超上限 ${overSessions.length} 場（${totalOverMin} 分）、心率缺測 ${gapSessions.length} 場（${totalGapMin} 分）、安全事件 ${snapshot.alerts.length} 筆。`
+        : `共檢核 ${ordered.length} 場（目前授權未包含逐分鐘心率明細，無法檢核心率缺測與超上限分鐘${heartRateStops.length ? `；摘要顯示 ${heartRateStops.length} 場因心率超限中止` : ''}），安全事件 ${snapshot.alerts.length} 筆。`,
       bullets,
       trace: [
         `授權驗證：${scopeText}`,
-        `比對 ${ordered.length} 場逐分鐘心率與核定上限（${plan?.bpmCeiling ?? '未設'} bpm）`,
+        hasDetail
+          ? `比對 ${ordered.length} 場逐分鐘心率與核定上限（${plan?.bpmCeiling ?? '未設'} bpm）`
+          : '未授權逐分鐘心率明細，僅檢核摘要中止原因與安全事件清冊（不推估缺測或超限分鐘）',
         '區分「安全異常事件」與「設備訊號缺測」，兩者分開列示不混判',
       ],
       disclaimer: CLINICAL_DISCLAIMER,
@@ -375,7 +604,7 @@ export function clinicalAgentReply(
           '因不足 2 筆，回報空狀態且不補值',
         ],
         disclaimer: CLINICAL_DISCLAIMER,
-        follow: { label: '開啟回診專業報表', target: 'report' },
+        follow: { label: '回診報表', target: 'report' },
       };
     }
     const delta = (a: number, b: number) => {
@@ -399,7 +628,7 @@ export function clinicalAgentReply(
         '計算 7 項體適能與體組成前後差值',
       ],
       disclaimer: CLINICAL_DISCLAIMER,
-      follow: { label: '在回診報表檢視完整對照', target: 'report' },
+      follow: { label: '回診報表', target: 'report' },
     };
   }
 
@@ -428,26 +657,28 @@ export function clinicalAgentReply(
         `彙整進件品質（${snapshot.intake.length} 筆）與具名覆核（${reviews.length} 筆）`,
       ],
       disclaimer: CLINICAL_DISCLAIMER,
-      follow: { label: '前往來源與版本執行雙層查驗', target: 'ledger' },
+      follow: { label: '來源與版本', target: 'ledger' },
     };
   }
 
-  // Default: 'summary' or general clinical query
-  const weeks = Math.max(1, new Set(ordered.map((item) => weekStartIso(item.date))).size);
-  const adherence = Math.round((100 * ordered.length) / (weeks * (plan?.weeklySessions ?? 4)));
-  const totalWork = ordered.reduce((sum, item) => sum + item.workKj, 0);
-  const totalMinutes = ordered.reduce((sum, item) => sum + item.durationMinutes, 0);
-  const gapSessions = ordered.filter((item) => item.missingMinutes > 0);
-  const totalGapMin = gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0);
-  const overMin = ordered.reduce((sum, item) => sum + overCeilingMinutes(item, ceiling), 0);
-  const withVitals = ordered.filter((item) => item.before && item.after);
+  // Default: 'summary' or general clinical query（統一採用本期計畫口徑）
+  const period = planSummary(ordered, plan);
+  const scope = selectPlanScopeSessions(ordered, plan);
+  const stats = summarizeSessionStats(scope.sessions, plan);
+  const heartRateStops = scope.sessions.filter(isHeartRateStop);
+  const withVitals = scope.sessions.filter((item) => item.before && item.after);
   const latestVitals = withVitals.at(-1);
   const [beforeBase, afterBase] = snapshot.baselines;
   const latestVersion = snapshot.versions[0];
+  const scopeLabel = scope.scope === 'plan'
+    ? `本期計畫（${plan!.startDate.slice(5).replace('-', '/')}–${period.end.slice(5).replace('-', '/')}，${period.weeks} 週）`
+    : '全紀錄（尚無本期計畫場次）';
 
   const bullets: string[] = [
-    `處方遵從與劑量：${weeks} 週完成 ${ordered.length} 場（完成率 ${adherence}%），累計 ${totalMinutes} 分鐘、總作功 ${totalWork} kJ。`,
-    `安全與心率：超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）共 ${overMin} 分鐘；安全事件 ${snapshot.alerts.length} 筆；心率缺測 ${gapSessions.length} 場（共 ${totalGapMin} 分，未補值）。`,
+    `處方遵從與運動量（${scopeLabel}）：${period.percent !== null ? `完成 ${period.sessions.length}/${period.targetSessions} 場（完成率 ${period.percent}%）` : `共 ${stats.count} 場`}，累計 ${stats.totalMinutes} 分鐘、總作功 ${stats.totalWorkKj} kJ、目標強度時間比 ${stats.targetZonePercent}%${scope.prePlanCount > 0 ? `（資料庫另含計畫前 ${scope.prePlanCount} 場歷史紀錄）` : ''}。`,
+    hasDetail
+      ? `安全與心率：超過心率上限（>${plan?.bpmCeiling ?? '—'} bpm）共 ${stats.overReadings} 筆（${stats.overSessionCount} 場）；安全事件 ${snapshot.alerts.length} 筆；心率缺測 ${stats.gapSessionCount} 場（共 ${stats.totalGapMinutes} 分，未補值）。`
+      : `安全與心率：目前授權未包含逐分鐘心率明細，資料庫無法檢核心率缺測與超上限分鐘${heartRateStops.length ? `；摘要顯示 ${heartRateStops.length} 場因心率超限中止（不推估分鐘數）` : ''}；安全事件 ${snapshot.alerts.length} 筆。`,
     latestVitals
       ? `最新血壓與血氧反應（${latestVitals.date}）：${latestVitals.before!.systolic}/${latestVitals.before!.diastolic} → ${latestVitals.after!.systolic}/${latestVitals.after!.diastolic} mmHg（ΔSBP ${latestVitals.after!.systolic - latestVitals.before!.systolic >= 0 ? '+' : ''}${latestVitals.after!.systolic - latestVitals.before!.systolic}），血氧 ${latestVitals.before!.spo2}% → ${latestVitals.after!.spo2}%。`
       : '運動前後血壓與血氧：尚無配對量測紀錄。',
@@ -459,18 +690,30 @@ export function clinicalAgentReply(
       : '可追溯憑證：尚無版本紀錄。',
   ];
 
+  const medicationContext = buildMedicationContext(snapshot);
+  const indicatorReport = buildClinicalIndicatorReport(snapshot, { focus: focusApplied, medicationContext });
+  const viewpoint = buildMedicalViewpoint(snapshot, indicatorReport, medicationContext, generatedAt);
+
   return {
     action: mode === 'custom' ? 'custom' : 'summary',
     title: `${snapshot.person.name}（${snapshot.person.id}）回診重點摘要`,
-    summary: `已依授權範圍彙整 ${ordered.length} 場運動紀錄（${weeks} 週，完成率 ${adherence}%），完整保留缺測與版本來源供回診評估。`,
+    summary: scope.scope === 'plan'
+      ? `已依授權範圍彙整本期計畫 ${stats.count} 場運動紀錄（${period.weeks} 週，完成率 ${period.percent}%），完整保留缺測與版本來源供回診評估。`
+      : `已依授權範圍彙整 ${stats.count} 場運動紀錄，完整保留缺測與版本來源供回診評估。`,
     bullets,
     trace: [
       `授權驗證：${scopeText}`,
-      `載入 ${ordered.length} 場實測資料（標記 ${gapSessions.length} 場缺測不補值）`,
-      `比對處方上限、前後測與 ${snapshot.versions.length} 筆版本憑證並產出結構化摘要`,
+      hasDetail
+        ? `載入${scopeLabel}共 ${stats.count} 場實測資料（標記 ${stats.gapSessionCount} 場缺測不補值）`
+        : `載入${scopeLabel}共 ${stats.count} 場摘要資料（未授權逐分鐘心率明細，不推估缺測或超限分鐘）`,
+      `比對處方上限、前後測、用藥關聯與 ${snapshot.versions.length} 筆版本憑證並產出結構化摘要`,
     ],
     disclaimer: CLINICAL_DISCLAIMER,
-    follow: { label: '開啟完整回診專業報表（可列印）', target: 'report' },
+    follow: { label: '回診報表', target: 'report' },
+    focusApplied,
+    indicatorReport,
+    medicationContext,
+    viewpoint,
   };
 }
 
@@ -478,23 +721,35 @@ export function buildClinicalBrief(
   snapshot: AuthorizedSnapshot,
   link: Link | null,
   generatedAt: string,
+  options?: { focus?: ClinicalFocusKey[] },
 ): ClinicalBrief {
+  const focusApplied = options?.focus && options.focus.length > 0 ? options.focus : [...CLINICAL_FOCUS_KEYS];
+  const includeMedications = focusApplied.includes('medications');
+  const medicationContext = buildMedicationContext(snapshot);
+  const indicatorReport = buildClinicalIndicatorReport(snapshot, { focus: focusApplied, medicationContext });
+  const viewpoint = buildMedicalViewpoint(snapshot, indicatorReport, medicationContext, generatedAt);
+
   const ordered = [...snapshot.sessions].sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
-  const latest = ordered.at(-1);
   const plan = snapshot.plan;
   const ceiling = plan?.bpmCeiling ?? 999;
-  const gapSessions = ordered.filter((item) => item.missingMinutes > 0);
-  const totalGapMin = gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0);
-  const overSessions = ordered.filter((item) => overCeilingMinutes(item, ceiling) > 0 || (item.peakBpm ?? 0) > ceiling);
-  const totalOverMin = ordered.reduce((sum, item) => sum + overCeilingMinutes(item, ceiling), 0);
-  const overFocus = overSessions.filter(isHeartRateStop).at(-1) ?? overSessions.at(-1);
-  const otherStops = ordered.filter((item) => item.stoppedEarly && !isHeartRateStop(item));
+  const hasDetail = hasExerciseDetailAccess(snapshot, link);
+  const period = planSummary(ordered, plan);
+  const scope = selectPlanScopeSessions(ordered, plan);
+  const stats = summarizeSessionStats(scope.sessions, plan);
+  const scopeSessions = scope.sessions;
+  const latest = scopeSessions.at(-1) ?? ordered.at(-1);
+  const gapSessions = scopeSessions.filter((item) => item.missingMinutes > 0);
+  const overSessions = scopeSessions.filter((item) => overCeilingMinutes(item, ceiling) > 0 || (item.peakBpm ?? 0) > ceiling);
+  const heartRateStops = scopeSessions.filter(isHeartRateStop);
+  const overFocus = heartRateStops.at(-1) ?? overSessions.at(-1);
+  const otherStops = scopeSessions.filter((item) => item.stoppedEarly && !isHeartRateStop(item));
   const otherStop = otherStops.at(-1);
-  const withVitals = ordered.filter((item) => item.before && item.after);
+  const withVitals = scopeSessions.filter((item) => item.before && item.after);
   const latestVitals = withVitals.at(-1);
   const latestVersion = snapshot.versions[0];
   const reviews = snapshot.reviews ?? [];
   const latestVersionReviewed = latestVersion ? reviews.some((item) => item.versionId === latestVersion.id) : true;
+  const newSinceReview = snapshot.newRecordsSinceReview;
   const scopeCount = link?.scopes.length ?? 0;
 
   const steps: ClinicalBrief['steps'] = [
@@ -509,30 +764,58 @@ export function buildClinicalBrief(
       id: 'quality',
       tool: 'scan_intake_quality',
       label: '2. 品管與缺測掃描',
-      status: gapSessions.length > 0 ? 'warn' : 'ok',
-      detail: gapSessions.length
-        ? `${ordered.length} 場中 ${gapSessions.length} 場缺測 ${totalGapMin} 分（不補值）`
-        : `${ordered.length} 場資料完整無心率缺測`,
+      status: !hasDetail || stats.gapSessionCount > 0 ? 'warn' : 'ok',
+      detail: !hasDetail
+        ? '目前授權未包含逐分鐘心率明細，資料庫無法檢核心率缺測（不推估為無缺測）'
+        : stats.gapSessionCount
+          ? `本期 ${stats.count} 場中 ${stats.gapSessionCount} 場缺測 ${stats.totalGapMinutes} 分（不補值）`
+          : `本期 ${stats.count} 場資料完整無心率缺測`,
     },
     {
       id: 'risk',
       tool: 'detect_ceiling_breach',
       label: '3. 風險與上限比對',
-      status: overFocus || otherStop || snapshot.alerts.length > 0 ? 'warn' : 'ok',
-      detail: `${overFocus
-        ? `檢出 ${overSessions.length} 場超上限（${totalOverMin} 分）`
-        : '可查閱的紀錄未發現心率超上限'}；${snapshot.alerts.length} 筆警示${otherStop ? `，另有 ${otherStops.length} 場提前中止` : ''}。`,
+      status: !hasDetail || Boolean(overFocus) || Boolean(otherStop) || snapshot.alerts.length > 0 ? 'warn' : 'ok',
+      detail: !hasDetail
+        ? `${heartRateStops.length
+          ? `資料庫摘要顯示 ${heartRateStops.length} 場因心率超限中止（未授權逐分鐘明細，不推估分鐘數）`
+          : '目前授權未包含逐分鐘心率明細，資料庫無法檢核超上限分鐘'}；${snapshot.alerts.length} 筆警示${otherStop ? `，另有 ${otherStops.length} 場提前中止` : ''}。`
+        : `${overFocus
+          ? `檢出 ${stats.overSessionCount} 場超上限（${stats.overReadings} 筆）`
+          : '可查閱的紀錄未發現心率超上限'}；${snapshot.alerts.length} 筆警示${otherStop ? `，另有 ${otherStops.length} 場提前中止` : ''}。`,
     },
     {
       id: 'provenance',
       tool: 'verify_version_hash',
       label: '4. 版本與雙層憑證',
-      status: latestVersion && !latestVersionReviewed ? 'warn' : 'ok',
+      status: (latestVersion && !latestVersionReviewed) || Boolean(newSinceReview) ? 'warn' : 'ok',
       detail: latestVersion
-        ? `最新 ${latestVersion.id}（${latestVersion.sourceDigest.slice(0, 8)}…）${latestVersionReviewed ? '已完成具名覆核' : '待醫師具名覆核'}`
+        ? (newSinceReview
+          ? `最新 ${latestVersion.id}（${latestVersion.sourceDigest.slice(0, 8)}…）已完成覆核，但覆核後另有新進紀錄（運動 +${newSinceReview.sessions} 場、服藥 +${newSinceReview.medicationLogs} 筆），建議回診前再次確認`
+          : `最新 ${latestVersion.id}（${latestVersion.sourceDigest.slice(0, 8)}…）${latestVersionReviewed ? '已完成具名覆核' : '待醫師具名覆核'}`)
         : '尚無可查驗版本鏈',
     },
   ];
+
+  if (includeMedications) {
+    const medWarn = medicationContext.crossChecks.length > 0 || medicationContext.adherence.missedDoses > 0;
+    const medDetail = !medicationContext.medicationsAuthorized
+      ? '目前授權未含用藥資訊'
+      : medicationContext.activeMedications.length === 0
+        ? '無現行慢性病用藥登錄'
+        : medicationContext.crossChecks.length > 0
+          ? `檢出 ${medicationContext.crossChecks.length} 項藥物 × 運動交叉提醒${medicationContext.logsAuthorized && medicationContext.adherence.adherenceRatePct !== null ? `（近 7 日遵從率 ${medicationContext.adherence.adherenceRatePct}%）` : ''}`
+          : medicationContext.logsAuthorized && medicationContext.adherence.adherenceRatePct !== null
+            ? `${medicationContext.activeMedications.length} 項現行用藥，近 7 日遵從率 ${medicationContext.adherence.adherenceRatePct}%，未見交叉警示`
+            : `${medicationContext.activeMedications.length} 項用藥摘要已載入（未含服藥明細）`;
+    steps.push({
+      id: 'step-medications',
+      tool: 'check_medication_interactions',
+      label: '5. 比對用藥與運動反應',
+      status: medWarn ? 'warn' : 'ok',
+      detail: medDetail,
+    });
+  }
 
   const highlights: ClinicalHighlight[] = [];
   if (overFocus) {
@@ -553,12 +836,12 @@ export function buildClinicalBrief(
       sessionId: otherStop.id,
     });
   }
-  if (gapSessions.length > 0) {
+  if (gapSessions.length > 0 && hasDetail) {
     const gapFocus = gapSessions.at(-1)!;
     highlights.push({
       id: 'hl-gap',
       tone: 'warn',
-      title: `${gapSessions.length} 場含心率訊號缺測（共 ${totalGapMin} 分）`,
+      title: `${stats.gapSessionCount} 場含心率訊號缺測（共 ${stats.totalGapMinutes} 分）`,
       detail: `最近缺測為 ${gapFocus.date}（${gapFocus.id}）缺 ${gapFocus.missingMinutes} 分鐘；系統已保留運動時間、空白區段不補值，未誤判為生理異常。`,
       sessionId: gapFocus.id,
     });
@@ -577,18 +860,24 @@ export function buildClinicalBrief(
   if (!highlights.length && latest) {
     highlights.push({
       id: 'hl-ok',
-      tone: 'ok',
-      title: `近期 ${ordered.length} 場皆無安全警示或缺測`,
+      tone: hasDetail ? 'ok' : 'info',
+      title: hasDetail
+        ? `本期 ${stats.count} 場皆無安全警示或缺測`
+        : `本期 ${stats.count} 場摘要已彙整（未含逐分鐘心率明細）`,
       detail: `最新一場 ${latest.date}（${latest.id}）完成 ${latest.durationMinutes} 分鐘、平均 ${latest.avgMets} METs，可供常規回診確認。`,
       sessionId: latest.id,
     });
   }
 
-  const weeks = Math.max(1, new Set(ordered.map((item) => weekStartIso(item.date))).size);
-  const adherence = Math.round((100 * ordered.length) / (weeks * (plan?.weeklySessions ?? 4)));
+  const periodMetricText = scope.scope === 'plan' && period.percent !== null
+    ? `本期計畫 ${period.weeks} 週 ${stats.count} 場居家紀錄（本期計畫完成率 ${period.percent}%（${period.sessions.length}/${period.targetSessions} 場）、累計 ${stats.totalMinutes} 分鐘、總作功 ${stats.totalWorkKj} kJ`
+    : `${stats.count} 場居家紀錄（累計 ${stats.totalMinutes} 分鐘、總作功 ${stats.totalWorkKj} kJ`;
+  const detailSuffix = hasDetail
+    ? `、超上限 ${stats.overReadings} 筆/${stats.overSessionCount} 場、心率缺測 ${stats.gapSessionCount} 場共 ${stats.totalGapMinutes} 分且未補值）`
+    : '；未授權逐分鐘心率明細，未推估超上限與缺測分鐘）';
   const draftNote = latestVersion
-    ? `已審閱 ${snapshot.person.name}（${snapshot.person.id}）版本 ${latestVersion.id.toUpperCase()} 與近 ${weeks} 週 ${ordered.length} 場居家紀錄（完成率 ${adherence}%、超上限 ${totalOverMin} 分、心率缺測 ${gapSessions.length} 場共 ${totalGapMin} 分且未補值）；來源與版本雜湊已確認，待回診時綜合臨床評估。`
-    : `已審閱 ${snapshot.person.name}（${snapshot.person.id}）近 ${weeks} 週 ${ordered.length} 場紀錄，待回診綜合臨床評估。`;
+    ? `已審閱 ${snapshot.person.name}（${snapshot.person.id}）版本 ${latestVersion.id.toUpperCase()} 與${periodMetricText}${detailSuffix}；來源與版本雜湊已確認，待回診時綜合臨床評估。`
+    : `已審閱 ${snapshot.person.name}（${snapshot.person.id}）${periodMetricText}${detailSuffix}，待回診綜合臨床評估。`;
 
   return {
     trigger: latest
@@ -603,11 +892,18 @@ export function buildClinicalBrief(
       versionSessionId: snapshot.versionSessionId,
       summary: latestVersion
         ? (latestVersionReviewed
-          ? `版本 ${latestVersion.id.toUpperCase()} 已有 ${reviews.filter((r) => r.versionId === latestVersion.id).length} 筆醫療具名覆核，可再次檢視或補充意見。`
+          ? (newSinceReview
+            ? `版本 ${latestVersion.id.toUpperCase()} 已完成覆核，但覆核後資料庫另有新進紀錄（運動 +${newSinceReview.sessions} 場、服藥 +${newSinceReview.medicationLogs} 筆，未納入前次版本鏈），建議回診前再次確認。`
+            : `版本 ${latestVersion.id.toUpperCase()} 已有 ${reviews.filter((r) => r.versionId === latestVersion.id).length} 筆醫療具名覆核，可再次檢視或補充意見。`)
           : `版本 ${latestVersion.id.toUpperCase()} 尚無醫師具名覆核；Agent 已預擬客觀摘要草稿，依規則須由醫療人員審閱修改後親自送出。`)
         : '本個案尚無版本鏈，請檢視回診專業報表。',
       draftNote,
+      ...(newSinceReview ? { newRecordsSinceReview: newSinceReview } : {}),
     },
     disclaimer: CLINICAL_DISCLAIMER,
+    focusApplied,
+    indicatorReport,
+    medicationContext,
+    viewpoint,
   };
 }

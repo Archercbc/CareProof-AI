@@ -97,14 +97,47 @@ test('補種既有王奶奶個案的授權時，不自動開放家屬管理提�
   assert.deepEqual(await familyScopes(db), ['exercise-summary', 'care-status']);
 });
 
-test('身分與分享授權表啟用 RLS，沒有開放直接讀寫的原則', async (t) => {
+test('身分、分享授權與用藥表啟用 RLS，沒有開放直接讀寫的原則', async (t) => {
   const db = await openTestDb(t);
   const tables = await db.query<{ relname: string }>(`
     select relname from pg_class
-    where oid in ('public.profiles'::regclass, 'public.access_links'::regclass)
+    where oid in (
+      'public.profiles'::regclass,
+      'public.access_links'::regclass,
+      'public.case_medications'::regclass,
+      'public.medication_logs'::regclass
+    )
       and relrowsecurity and not exists (select 1 from pg_policy where polrelid = pg_class.oid)
     order by relname`);
-  assert.deepEqual(tables.map(({ relname }) => relname), ['access_links', 'profiles']);
+  assert.deepEqual(
+    tables.map(({ relname }) => relname),
+    ['access_links', 'case_medications', 'medication_logs', 'profiles'],
+  );
+});
+
+test('舊庫升級（medications_seeded = false）由 seedDemoCases 補種用藥，0 用藥之 CP-010 亦標記 true 不重跑', async (t) => {
+  const db = await openTestDb(t);
+  await seedDemoCases(db, now);
+  // 模擬舊庫：清空 CP-001 與 CP-010 用藥表並把 medications_seeded 設回 false
+  await db.query(`delete from medication_logs where case_id in ('CP-001', 'CP-010')`);
+  await db.query(`delete from case_medications where case_id in ('CP-001', 'CP-010')`);
+  await db.query(`update case_state set medications_seeded = false where case_id in ('CP-001', 'CP-010')`);
+
+  await seedDemoCases(db, () => now() + 1000);
+
+  const [cp1Meds] = await db.query<{ n: number }>(`select count(*)::int as n from case_medications where case_id = 'CP-001'`);
+  const [cp1Logs] = await db.query<{ n: number }>(`select count(*)::int as n from medication_logs where case_id = 'CP-001'`);
+  const [cp10Meds] = await db.query<{ n: number }>(`select count(*)::int as n from case_medications where case_id = 'CP-010'`);
+  const flags = await db.query<{ case_id: string; medications_seeded: boolean }>(
+    `select case_id, medications_seeded from case_state where case_id in ('CP-001', 'CP-010') order by case_id`,
+  );
+  assert.equal(cp1Meds.n, 2);
+  assert.equal(cp1Logs.n, 14);
+  assert.equal(cp10Meds.n, 0);
+  assert.deepEqual(flags, [
+    { case_id: 'CP-001', medications_seeded: true },
+    { case_id: 'CP-010', medications_seeded: true },
+  ]);
 });
 
 test('seedCase 重跑：什麼都不再寫，已有的資料不被改', async (t) => {

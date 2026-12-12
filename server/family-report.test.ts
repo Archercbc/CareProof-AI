@@ -41,7 +41,18 @@ test('只補登早期場次時，家屬週報仍包含本週已完成的回訪',
   state.focusSessionId = older.id;
   state.sessions.unshift(older);
   state.extraIntake.push({ ...data.intake[0], id: 'backfill-intake', sessionId: older.id, receivedAt: '2026-10-20T09:40:00+08:00' });
-  const [current] = familyReports(project(snapshot(state), false, null, []));
+  const familyLink = {
+    id: 'test-family-link',
+    account: { id: 'family', username: 'family', name: '王雅君', role: 'family' as const, organization: null, scopes: ['exercise-summary' as const, 'care-status' as const] },
+    caseId: data.person.id,
+    scopes: ['exercise-summary' as const, 'care-status' as const],
+    grantedAt: '2026-11-01T00:00:00.000Z',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    notifications: false,
+    status: 'active' as const,
+    revokedAt: null,
+  };
+  const [current] = familyReports(project(snapshot(state), false, familyLink, []));
   assert.deepEqual([current.end, current.count, current.minutes], ['2026-11-19', 4, 64]);
 });
 

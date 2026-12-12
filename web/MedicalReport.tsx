@@ -1,8 +1,19 @@
 import { scopeLabels, type AuthorizedSnapshot, type Link } from '../shared/access.js';
+import { buildClinicalIndicatorReport } from '../shared/clinicalIndicators.js';
 import type { Equipment, Session } from '../shared/demo.js';
+import { buildMedicationContext } from '../shared/medications.js';
+import { ClinicalIndicatorsCard } from './ClinicalIndicatorsCard';
+import { MedicationPanel } from './MedicationPanel';
 import { ZoneBar } from './charts';
 import { Icon } from './icon';
-import { compactDate, equipmentInfo, latestFirst, planSummary, zoneMinutes } from './sessionAnalytics';
+import {
+  compactDate,
+  equipmentInfo,
+  latestFirst,
+  planSummary,
+  selectPlanScopeSessions,
+  summarizeSessionStats,
+} from './sessionAnalytics';
 import { qualityLabels } from './WorkflowViews';
 import { Badge, displayTime } from './ui';
 
@@ -36,17 +47,17 @@ export function MedicalReport({ snapshot, link, onOpenClinical, onOpenLedger }: 
 }) {
   const ordered = latestFirst(snapshot.sessions).reverse();
   const plan = snapshot.plan;
+  const medicationContext = buildMedicationContext(snapshot);
+  const indicatorReport = buildClinicalIndicatorReport(snapshot, { medicationContext });
   const period = planSummary(ordered, plan);
-  const totalMinutes = ordered.reduce((sum, item) => sum + item.durationMinutes, 0);
-  const totalWork = Math.round(ordered.reduce((sum, item) => sum + item.workKj, 0) * 10) / 10;
-  const overReadings = period.overCeiling.readings;
-  const gapSessions = ordered.filter((item) => item.missingMinutes > 0);
-  const totalGapMinutes = gapSessions.reduce((sum, item) => sum + item.missingMinutes, 0);
-  const zones = ordered.reduce((sum, item) => {
-    const z = zoneMinutes(item, plan);
-    return { easy: sum.easy + z.easy, target: sum.target + z.target, hard: sum.hard + z.hard };
-  }, { easy: 0, target: 0, hard: 0 });
-  const totalZone = Math.max(1, zones.easy + zones.target + zones.hard);
+  const scope = selectPlanScopeSessions(ordered, plan);
+  const stats = summarizeSessionStats(scope.sessions, plan);
+  const scopeRangeLabel = scope.sessions.length
+    ? `${compactDate(scope.sessions[0].date)}–${compactDate(scope.sessions.at(-1)!.date)}`
+    : '';
+  const statsScopeText = scope.scope === 'plan'
+    ? `統計範圍：本期計畫（${scopeRangeLabel}，共 ${stats.count} 場）${scope.prePlanCount > 0 ? `・下方明細另含計畫前 ${scope.prePlanCount} 場歷史紀錄` : ''}`
+    : `統計範圍：全紀錄（尚無本期計畫場次，共 ${stats.count} 場）`;
   const [beforeBase, afterBase] = snapshot.baselines;
   const strengthSessions = ordered.filter((item) => item.strength.length > 0);
   const reviews = snapshot.reviews ?? [];
@@ -101,15 +112,16 @@ export function MedicalReport({ snapshot, link, onOpenClinical, onOpenLedger }: 
       {/* 區塊二：遵從度、強度分佈與依器材分群之全場次明細 */}
       <section className="medical-report__section">
         <h3>二、運動遵從度、強度分佈與全場次生理明細（依器材分群）</h3>
+        <p className="muted">{statsScopeText}</p>
         <dl className="stat-grid">
           <div className="stat"><dt>本期次數完成率</dt><dd>{period.percent ?? '—'}<small>{period.percent === null ? '' : `%（${period.sessions.length} 場 / ${period.targetSessions} 場）`}</small></dd></div>
-          <div className="stat"><dt>累計運動時間</dt><dd>{totalMinutes}<small>分鐘</small></dd></div>
-          <div className="stat"><dt>目標強度時間比</dt><dd>{Math.round((100 * zones.target) / totalZone)}<small>%</small></dd></div>
-          <div className="stat"><dt>累計作功</dt><dd>{totalWork}<small>kJ</small></dd></div>
-          <div className="stat stat--warn"><dt>超心率上限</dt><dd>{overReadings}<small>筆（{period.overCeiling.sessions} 場）</small></dd></div>
-          <div className="stat"><dt>心率缺測</dt><dd>{gapSessions.length}<small>場・{totalGapMinutes} 分</small></dd></div>
+          <div className="stat"><dt>累計運動時間</dt><dd>{stats.totalMinutes}<small>分鐘</small></dd></div>
+          <div className="stat"><dt>目標強度時間比</dt><dd>{stats.targetZonePercent}<small>%</small></dd></div>
+          <div className="stat"><dt>累計作功</dt><dd>{stats.totalWorkKj}<small>kJ</small></dd></div>
+          <div className="stat stat--warn"><dt>超心率上限</dt><dd>{stats.overReadings}<small>筆（{stats.overSessionCount} 場）</small></dd></div>
+          <div className="stat"><dt>心率缺測</dt><dd>{stats.gapSessionCount}<small>場・{stats.totalGapMinutes} 分</small></dd></div>
         </dl>
-        {plan && <div className="clinical-zone-wrap"><ZoneBar zones={zones} low={plan.metsLow} high={plan.metsHigh} /></div>}
+        {plan && <div className="clinical-zone-wrap"><ZoneBar zones={stats.zones} low={plan.metsLow} high={plan.metsHigh} /></div>}
 
         {equipmentOrder.map((eq) => {
           const group = ordered.filter((item) => item.equipment === eq);
@@ -135,7 +147,11 @@ export function MedicalReport({ snapshot, link, onOpenClinical, onOpenLedger }: 
                   <tbody>
                     {group.map((item) => (
                       <tr key={item.id}>
-                        <th scope="row">{compactDate(item.date)} {item.time}<br /><small>{item.id}</small></th>
+                        <th scope="row">
+                          {compactDate(item.date)} {item.time}
+                          {plan && item.date < plan.startDate && <> <Badge tone="neutral">計畫前</Badge></>}
+                          <br /><small>{item.id}</small>
+                        </th>
                         <td>{item.durationMinutes} / {item.targetMinutes}</td>
                         <td>{item.avgBpm ?? '—'} / <strong>{item.peakBpm ?? '—'}</strong></td>
                         <td>{item.avgMets} METs<br /><small>{item.workKj} kJ</small></td>
@@ -323,6 +339,23 @@ export function MedicalReport({ snapshot, link, onOpenClinical, onOpenLedger }: 
           <div><span>審閱醫師／治療師簽章：</span><i /></div>
           <div><span>回診日期：</span><i /></div>
         </div>
+      </section>
+
+      {/* 區塊六：臨床指標對照與生活功能幫助 */}
+      <section className="medical-report__section">
+        <h3>六、臨床指標對照與生活功能幫助（篩檢參考，非診斷）</h3>
+        <ClinicalIndicatorsCard report={indicatorReport} audience="medical" />
+      </section>
+
+      {/* 區塊七：現行用藥與近 7 日服藥紀錄對照 */}
+      <section className="medical-report__section">
+        <h3>七、現行用藥、近 7 日服藥紀錄與運動生理交叉對照</h3>
+        {medicationContext.logsAuthorized && (
+          <p className="muted">
+            統計基準：依資料庫已登錄之 {medicationContext.adherence.expectedDoses} 筆紀錄計算（未登錄劑次不自動補值）。
+          </p>
+        )}
+        <MedicationPanel context={medicationContext} printable />
       </section>
 
       <footer className="medical-report__foot">

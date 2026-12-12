@@ -173,8 +173,85 @@ export type Version = {
   versionDigest: string;
 };
 
+/** 臨床指標維度鍵值（固定枚舉，供焦點過濾與狀態面板直接對應） */
+export type ClinicalIndicatorKey =
+  | 'sarcopenia'
+  | 'metabolic'
+  | 'cardiac_resting_hr';
+
+/** 臨床常見慢性病用藥分類（決定與運動生理之交互檢核規則） */
+export type MedicationCategory =
+  | 'beta_blocker'
+  | 'antihypertensive'
+  | 'diuretic'
+  | 'antidiabetic'
+  | 'anticoagulant'
+  | 'bone_joint'
+  | 'other';
+
+/** 藥物對運動反應之標準標籤（用於確定性交叉規則與居服提示） */
+export type MedicationExerciseFlag =
+  | 'blunts_heart_rate'
+  | 'orthostatic_bp_drop'
+  | 'hypoglycemia_risk'
+  | 'dehydration_drift'
+  | 'fall_bleeding_caution';
+
+/**
+ * 個案現行醫囑用藥項目（平台僅供檢視與對照，不代開藥或調整劑量）
+ * 注意：在僅具 exercise-summary 的遮罩視圖下，敏感細節欄位會設為 null（維持型別安全）。
+ */
+export type MedicationItem = {
+  id: string;
+  name: string;
+  genericName: string | null;
+  category: MedicationCategory;
+  categoryLabel: string;
+  dose: string | null;
+  frequency: string | null;
+  scheduledTimes: string[];
+  indication: string | null;
+  prescribedBy: string | null;
+  active: boolean;
+  exerciseFlags: MedicationExerciseFlag[];
+  exerciseGuidance: string;
+  linkedIndicators: ClinicalIndicatorKey[];
+  masked?: boolean;
+};
+
+/** 單次服藥紀錄狀態 */
+export type MedicationLogStatus = 'taken' | 'missed' | 'delayed' | 'unknown';
+
+/** 本週／近期服藥紀錄（供醫療交叉判讀與居服確認） */
+export type MedicationLogEntry = {
+  id: string;
+  medicationId: string;
+  date: string;
+  scheduledTime: string;
+  status: MedicationLogStatus;
+  loggedAt: string | null;
+  recordedBy: string;
+  note: string | null;
+};
+
+/** 用藥紀錄新增請求（POST /api/medication-logs） */
+export type MedicationLogDraft = {
+  medicationId: string;
+  date: string;
+  scheduledTime: string;
+  status: Exclude<MedicationLogStatus, 'unknown'>;
+  note?: string;
+};
+
 export type DemoSnapshot = {
-  person: { name: string; age: number; id: string; heightCm: number; condition: string };
+  person: {
+    name: string;
+    age: number;
+    id: string;
+    heightCm: number;
+    condition: string;
+    sex?: 'female' | 'male';
+  };
   scenarioSessionId: string;
   // 家屬週報使用最後納入報表的運動日期，與最後選取的場次分開。
   familyReportThrough: string;
@@ -192,6 +269,8 @@ export type DemoSnapshot = {
   help: HelpRequest | null;
   timeline: TimelineEntry[];
   versions: Version[];
+  medications?: MedicationItem[];
+  medicationLogs?: MedicationLogEntry[];
 };
 
 export type ActionRequest =

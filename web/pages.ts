@@ -6,7 +6,7 @@ export type PageId =
   | 'family-overview' | 'family-weekly' | 'family-reminders'
   | 'care-queue' | 'care-safety' | 'care-service'
   | 'coach-sessions' | 'coach-trends' | 'coach-baseline'
-  | 'medical-clinical' | 'medical-report' | 'medical-ledger'
+  | 'medical-clinical' | 'medical-medications' | 'medical-report' | 'medical-ledger'
   | 'elder-agent' | 'family-agent' | 'care-agent' | 'coach-agent'
   | 'exercise-encouragement' | 'flow' | 'agents' | 'team';
 
@@ -48,6 +48,7 @@ export const rolePages: Record<Role, PageEntry[]> = {
   ],
   medical: [
     { id: 'medical-clinical', label: '臨床摘要', icon: 'medical', title: '臨床摘要', lead: '透過醫療 Agent 查看運動安排、生理反應及安全事件。' },
+    { id: 'medical-medications', label: '用藥關聯', icon: 'pill', title: '用藥與服藥關聯', lead: '檢視現行醫囑用藥、近 7 日服藥遵從與藥物 × 運動生理交叉檢核。' },
     { id: 'medical-report', label: '回診報表', icon: 'file', title: '回診專業報表', lead: '依授權範圍自動彙整的臨床回診報告，附資料品質、雙層存證與具名覆核。' },
     { id: 'medical-ledger', label: '來源與版本', icon: 'chain', title: '來源與版本查驗', lead: '每一筆紀錄的來源、處理歷程與雙層驗證。' },
     exerciseEncouragementPage,
