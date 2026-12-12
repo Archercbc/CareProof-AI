@@ -1,5 +1,6 @@
 export const reminderKinds = ['water', 'exercise', 'medication'] as const;
 export type Reminder = { kind: typeof reminderKinds[number]; time: string };
+export type ReminderDraft = { kind: Reminder['kind']; time: string | null };
 export type PhoneSubscription = { endpoint: string; keys: { p256dh: string; auth: string } };
 export type ReminderSettings = { reminders: Reminder[]; publicKey: string | null };
 

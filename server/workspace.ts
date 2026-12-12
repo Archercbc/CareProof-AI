@@ -18,6 +18,7 @@ import { buildClinicalIndicatorReport } from '../shared/clinicalIndicators.js';
 import type { CareStatus, DemoSnapshot, MedicationItem, Session } from '../shared/demo.js';
 import { buildMedicalViewpoint, buildMedicationContext } from '../shared/medications.js';
 import { planSummary, selectPlanScopeSessions, summarizeSessionStats } from '../shared/sessionStats.js';
+import { proposeReminder } from './chat-reminder.js';
 
 // 摘要層：保留運動量與強度，移除逐分鐘取樣、心率與來源；居服員另可看運動前後量測
 function summary(session: Session, keepVitals = false): Session {
@@ -184,12 +185,12 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
   }
   if (owner && message.includes('藥')) {
     if (/提醒|通知/.test(message) && !/劑量|幾顆|幾粒|幾次|多少|補吃|漏服|停藥|副作用|吃過|吃了/.test(message)) {
-      return { intent: 'reminders', reply: '請先看藥袋上的用藥時間，再按「查看我的提醒」設定吃藥通知。' };
+      return proposeReminder(message) ?? { intent: 'reminders', reply: '請先看藥袋上的用藥時間，再按「查看我的提醒」設定吃藥通知。' };
     }
     return { intent: 'scope', reply: '我無法確認你是否吃過藥。用藥請依照藥袋指示，有疑問請問藥師或醫師。' };
   }
-  if (owner && /提醒|喝水|補水|推播/.test(message)) {
-    return { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
+  if (owner && /提醒|通知|喝水|補水|推播/.test(message)) {
+    return proposeReminder(message) ?? { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
   }
   if (/進度|照護|回訪|待辦|接手|確認/.test(message)) {
     if (snapshot.familyCanViewCareStatus === false) {

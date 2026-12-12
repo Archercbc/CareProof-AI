@@ -19,7 +19,7 @@ test('長輩可以打招呼、聊心情和請小幫手鼓勵自己', () => {
   assert.equal(ask('我想查這次運動的完成時間').intent, 'record');
 });
 
-test('提醒只提供設定入口，沒有代替本人設定或推測用藥狀態', () => {
+test('提出提醒後仍須本人確認，也不能推測用藥狀態', () => {
   for (const message of ['喝水提醒', '幫我提醒運動', '提醒我吃藥', '我的提醒有哪些？']) {
     const answer = ask(message);
     assert.equal(answer.intent, 'reminders');
@@ -31,6 +31,48 @@ test('提醒只提供設定入口，沒有代替本人設定或推測用藥狀�
     assert.equal(answer.intent, 'scope');
     assert.match(answer.reply, /藥師|醫師/);
   }
+});
+
+test('依長輩說的項目和時間建立每日提醒草稿', () => {
+  const cases = [
+    ['每天早上九點提醒我喝水', 'water', '09:00'],
+    ['幫我設運動提醒 １６：３０', 'exercise', '16:30'],
+    ['晚上八點半提醒我吃藥', 'medication', '20:30'],
+    ['請每天中午十二點十五分提醒我用藥', 'medication', '12:15'],
+    ['提醒我凌晨十二點零五分喝水', 'water', '00:05'],
+    ['下午三點一刻提醒我運動', 'exercise', '15:15'],
+    ['每天早上九點二十分提醒我喝水', 'water', '09:20'],
+    ['中午十一點提醒我喝水', 'water', '11:00'],
+    ['深夜一點提醒我喝水', 'water', '01:00'],
+    ['晚上兩點提醒我喝水', 'water', null],
+    ['請每天早上9點鐘提醒我喝水', 'water', '09:00'],
+    ['早上9點提醒我做運動', 'exercise', '09:00'],
+    ['提醒我去運動', 'exercise', null],
+    ['提醒我記得要喝水', 'water', null],
+    ['提醒我吃藥', 'medication', null],
+    ['九點提醒我喝水', 'water', null],
+    ['25:80提醒我運動', 'exercise', null],
+  ] as const;
+  for (const [message, kind, time] of cases) {
+    const answer = ask(message);
+    assert.deepEqual(answer.reminderDraft, { kind, time }, message);
+    assert.equal(answer.intent, 'reminders');
+    assert.doesNotMatch(answer.reply, /已設定|已儲存|已新增/);
+  }
+});
+
+test('單次、多時段、查詢、否定、醫療問題、緊急求助和非本人對話不轉成每日草稿', () => {
+  for (const message of [
+    '明天上午九點提醒我喝水', '每週一下午三點提醒我運動', '半小時後提醒我喝水',
+    '早上九點和下午三點提醒我喝水', '八點提醒我喝水和吃藥',
+    '不要晚上九點提醒我吃藥', '取消每天早上九點提醒我喝水', '幫我把九點喝水提醒改到十一點',
+    '查看我的八點吃藥提醒', '我有九點喝水的提醒嗎', '我的提醒有哪些？',
+    '12/13上午八點提醒我喝水', '8:15:30提醒我運動',
+    '每天晚上九點提醒我吃幾顆藥？', '胸悶，下午三點提醒我喝水',
+  ]) {
+    assert.equal(ask(message).reminderDraft, undefined, message);
+  }
+  assert.equal(chatReply('每天09:30提醒我喝水', project(data, false, null, []), false, null).reminderDraft, undefined);
 });
 
 for (const message of [

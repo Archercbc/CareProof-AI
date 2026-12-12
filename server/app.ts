@@ -613,7 +613,7 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     }
     const message = readText(readObject(body).message, 240, '請輸入 1 至 240 字的訊息。');
     const result = chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
-    if (owner && account.role === 'elder' && result.intent === 'reminders') {
+    if (owner && account.role === 'elder' && result.intent === 'reminders' && !result.reminderDraft) {
       const reminders = await readReminders(db, { id: account.id, authUserId });
       const times = reminders.map(({ time, kind }) => time + ' ' + reminderCopy[kind].label).join('、');
       result.reply = (times ? '每天的提醒有 ' + times + '。' : '目前尚未設定提醒。') + result.reply;

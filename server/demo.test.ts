@@ -461,6 +461,12 @@ test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不�
   await elder.request('/reminders', { reminders: [water], previous: initial.reminders }, 409);
   const chat = await elder.request<ChatResult>('/chat', { message: '我的提醒' });
   assert.match(chat.reply, /10:15 喝水.*17:30 吃藥/);
+  const requestDraft = { message: '每天早上九點提醒我喝水' };
+  const draft = await elder.request<ChatResult>('/chat', requestDraft);
+  assert.deepEqual(draft.reminderDraft, { kind: 'water', time: '09:00' });
+  assert.doesNotMatch(draft.reply, /10:15|17:30|已新增/);
+  assert.deepEqual(await elder.request('/reminders'), { ...saved, publicKey: null });
+  assert.equal((await family.request<ChatResult>('/chat', requestDraft)).reminderDraft, undefined);
   assert.doesNotMatch((await family.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /17:30/);
   for (const reminders of [[water, water], [{ ...water, time: '24:00' }], [{ ...water, kind: 'other' }], ['10:15']]) {
     await elder.request('/reminders', { reminders, previous: saved.reminders }, 400);
