@@ -3,10 +3,13 @@ import type { Account, AuthSession, ClinicalAgentAction, ShareDays } from '../sh
 import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
 import { reminderCopy } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
+import { readAgentFocus, saveAgentFocus } from './agent-focus.js';
 import type { Authenticator } from './auth.js';
+import { listCareHandoffs, saveCareHandoff } from './db/care-handoff-store.js';
 import type { Db } from './db/db.js';
 import { addReview, listReviews } from './db/review-store.js';
 import { createDemo, DemoError, type Guard } from './demo.js';
+import { canManageEncouragement, listEncouragement, parseEncouragementRule, readEncouragement, saveEncouragement } from './encouragement.js';
 import { parseReminders, phoneEndpoint, phoneSubscription, type PhonePush } from './push.js';
 import { readPushUsers } from './push-auth.js';
 import { hasPhone, readReminders, saveReminders, saveRemindersIn, subscribePhone, testPhone, unsubscribePhone } from './reminders.js';
@@ -429,6 +432,60 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     const { owner, link, demo, caseId } = await requireCase(request);
     return project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
   });
+
+  route('GET', '/agent-focus', async ({ request }) => readAgentFocus(db, await requireCase(request)));
+  route('POST', '/agent-focus', async ({ request, body }) => saveAgentFocus(db, await requireCase(request), body));
+
+  async function careHandoffContext(request: Request) {
+    const context = await requireCase(request);
+    if (context.account.role !== 'care' || !hasScope(context.link, 'care-workflow')) throw deniedCareWork();
+    return context;
+  }
+
+  route('GET', '/care-handoffs', async ({ request }) => {
+    const { caseId } = await careHandoffContext(request);
+    return { reports: await listCareHandoffs(db, caseId) };
+  });
+  route('POST', '/care-handoffs', async ({ request, body }) => {
+    const { account, authUserId, access, caseId, demo } = await careHandoffContext(request);
+    const input = readObject(body);
+    const note = readText(input.note, 3_000, '請輸入 1 至 3000 字的交班報告。');
+    const id = readText(input.requestId, 36, '請重新開啟交班報告後再儲存。').toLowerCase();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+      throw new DemoError(400, '請重新開啟交班報告後再儲存。');
+    }
+    const report = await demo.withCase(async (tx) => {
+      const [profile] = await tx.query<{ name: string }>(
+        "select name from profiles where id = $1 and auth_user_id = $2 and role = 'care' for share",
+        [account.id, authUserId],
+      );
+      if (!profile || !await access.hasScopeIn(tx, account.id, 'care-workflow')) throw deniedCareWork();
+      return saveCareHandoff(tx, caseId, {
+        id, authorId: account.id, authorName: profile.name, savedAt: new Date(now()).toISOString(), note,
+      });
+    });
+    return { report };
+  });
+
+  const deniedEncouragement = () => new DemoError(403, '目前帳號沒有這位長輩的運動提醒設定權限。');
+  route('GET', '/exercise-encouragement', async ({ request }) => {
+    const { account, caseId, link } = await requireCase(request);
+    if (!['care', 'coach', 'medical'].includes(account.role) || !hasScope(link, 'exercise-summary')) throw deniedEncouragement();
+    return readEncouragement(db, caseId, now(), canManageEncouragement(account, link), hasScope(link, 'care-workflow'));
+  });
+  route('POST', '/exercise-encouragement', async ({ request, body }) => {
+    const { account, authUserId, caseId, link } = await requireCase(request);
+    if (!canManageEncouragement(account, link)) throw deniedEncouragement();
+    const checkedAt = now();
+    await saveEncouragement(db, caseId, account, authUserId, parseEncouragementRule(body), checkedAt, pushAuthDb);
+    return readEncouragement(db, caseId, checkedAt, true, hasScope(link, 'care-workflow'));
+  });
+  route('GET', '/exercise-encouragement/inbox', async ({ request }) => {
+    const { account, authUserId, owner, caseId } = await requireCase(request);
+    if (!owner || account.role !== 'elder') throw new DemoError(403, '只有長輩本人可以讀取運動鼓勵。');
+    return { events: await listEncouragement(db, caseId, authUserId, pushAuthDb) };
+  });
+
   route('POST', '/sessions', async ({ request, body }) => {
     const { account, owner, link, demo, caseId, access } = await requireCase(request);
     if (account.role !== 'care' || !hasScope(link, 'care-workflow')) throw deniedCareWork();
