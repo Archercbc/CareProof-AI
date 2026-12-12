@@ -4,7 +4,7 @@ import { defaultCaseId, demoProfiles, initialLinks } from '../access.js';
 import { seedAccessIn } from '../db/access-store.js';
 import { ensureCase } from '../db/cases.js';
 import type { Db } from '../db/db.js';
-import { seedDemoIn } from '../db/demo-store.js';
+import { backfillMedicationsIn, seedDemoIn } from '../db/demo-store.js';
 import { seedProfiles } from '../db/profile-store.js';
 import { demoCaseSeeds, initialState, seedForCase, storedCaseSeed } from '../demo.js';
 import {
@@ -33,6 +33,11 @@ async function seedCaseRecords(db: Db, startedAt: number, caseId: string) {
   return db.transaction(async (tx) => {
     const newCase = await ensureCase(tx, caseId, createdAt);
     const demo = await seedDemoIn(tx, caseId, initialState(seed), seed.person);
+    if (!demo) {
+      // 舊庫升級：僅在 medications_seeded = false 時補種對應 template 之用藥與服藥紀錄
+      const saved = await storedCaseSeed(tx, caseId);
+      await backfillMedicationsIn(tx, caseId, saved.medications, saved.medicationLogs);
+    }
     const access = await seedAccessIn(tx, caseId, createdAt, async () => {
       // 舊版自訂 caseId 可能撞到新示範編號，初始化授權要跟已存的個案走。
       const saved = demo ? seed : await storedCaseSeed(tx, caseId);

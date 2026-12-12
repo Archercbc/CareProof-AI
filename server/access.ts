@@ -202,8 +202,15 @@ export async function createAccess(db: Db, now: () => number, caseId = defaultCa
       throw new DemoError(403, '此個案名單僅提供照護專業人員查閱。');
     }
     const cards = await listSharedCases(db, account.id, institution, new Date(now()).toISOString());
-    // 求助是否計入由 listSharedCases 依授權決定，沒有權限的角色看不到求助造成的等級變化
-    const ranked: CaseSummary[] = await Promise.all(cards.map(async ({ exerciseDetail, ...card }) => {
+    // 求助與運動摘要是否計入由 listSharedCases 依授權決定，沒有權限的角色看不到運動自述與求助等級變化
+    const ranked: CaseSummary[] = await Promise.all(cards.map(async ({ exerciseDetail, exerciseSummary, ...card }) => {
+      if (!exerciseSummary) {
+        return {
+          ...card,
+          risk: card.pendingHelp ? 'urgent' : 'safe',
+          riskReasons: card.pendingHelp ? ['長輩已提出協助需求'] : [],
+        };
+      }
       const { level, reasons } = await caseRisk(db, card.id, { pendingHelp: card.pendingHelp, exerciseDetail });
       return { ...card, risk: level, riskReasons: reasons };
     }));

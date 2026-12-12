@@ -124,4 +124,17 @@ test('唯一鍵與檢查：reviews', async (t) => {
   assert.equal(await addReview(db, caseId, review('r3')), false);
   assert.equal(await addReview(db, caseId, review('r4', 'v1', '另一段內容')), true);
   assert.deepEqual((await listReviews(db, caseId)).map(({ id }) => id), ['r4', 'r1']);
+
+  // C10：覆核支援讀寫 versionDigest / sessionCount / medLogCount
+  assert.equal(await addReview(db, caseId, {
+    ...review('r5', 'v1', '附帶快照覆核'),
+    versionDigest: 'digest-abc123456789',
+    sessionCount: 24,
+    medLogCount: 14,
+  }), true);
+  const [latest] = await listReviews(db, caseId);
+  assert.equal(latest.id, 'r5');
+  assert.equal(latest.versionDigest, 'digest-abc123456789');
+  assert.equal(latest.sessionCount, 24);
+  assert.equal(latest.medLogCount, 14);
 });

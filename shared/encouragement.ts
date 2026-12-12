@@ -38,6 +38,10 @@ const taipei = new Intl.DateTimeFormat('sv-SE', {
 });
 const dayMs = 86_400_000;
 
+export function taipeiDateIso(timestampMs: number): string {
+  return taipei.format(timestampMs);
+}
+
 export function addCalendarDays(date: string, days: number): string {
   return new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
 }

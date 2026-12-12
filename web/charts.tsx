@@ -4,13 +4,13 @@ import { compactDate, equipmentInfo, weekday, type Zones } from './sessionAnalyt
 
 export type LaneKey = Exclude<keyof Sample, 'minute'>;
 
-export const laneInfo: Record<LaneKey, { label: string; unit: string; color: string; plain: string }> = {
-  bpm: { label: '心率', unit: 'bpm', color: '#a4462f', plain: '每分鐘心跳次數' },
-  rpm: { label: '踏頻', unit: 'rpm', color: '#496e60', plain: '每分鐘踩踏或搖動的圈數' },
-  watts: { label: '功率', unit: 'W', color: '#b07a3e', plain: '出力大小，數字越大代表越用力' },
-  resistance: { label: '阻力', unit: '', color: '#5b6f8f', plain: '設備阻力段數；重訓為公斤' },
-  mets: { label: '強度', unit: 'METs', color: '#7a5a8c', plain: '運動強度估計值，1 代表靜坐休息' },
-  spo2: { label: '血氧', unit: '%', color: '#3f7f95', plain: '血液含氧比例，由手環量測' },
+export const laneInfo: Record<LaneKey, { label: string; unit: string; color: string; plain: string; origin: string }> = {
+  bpm: { label: '心率', unit: 'bpm', color: '#a4462f', plain: '每分鐘心跳次數', origin: '手環' },
+  rpm: { label: '踏頻', unit: 'rpm', color: '#496e60', plain: '每分鐘踩踏或搖動的圈數', origin: '設備' },
+  watts: { label: '功率', unit: 'W', color: '#b07a3e', plain: '出力大小，數字越大代表越用力', origin: '設備' },
+  resistance: { label: '阻力', unit: '', color: '#5b6f8f', plain: '設備阻力段數；重訓為公斤', origin: '設備' },
+  mets: { label: '強度', unit: 'METs', color: '#7a5a8c', plain: '運動強度估計值，1 代表靜坐休息', origin: '設備' },
+  spo2: { label: '血氧', unit: '%', color: '#3f7f95', plain: '血液含氧比例，由手環量測', origin: '手環' },
 };
 
 function useWidth(fallback = 640) {
@@ -55,7 +55,7 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
   const [hover, setHover] = useState<number | null>(null);
   const { samples, durationMinutes, gap } = session;
   const visible = lanes.filter((key) => samples.some((sample) => sample[key] !== null));
-  const left = 52;
+  const left = 58;
   const right = width - 12;
   const gapBetween = 16;
   const height = visible.length * (laneHeight + gapBetween) + 22;
@@ -83,9 +83,8 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
           </span>
         ))}
       </div>
-      <svg role="img" aria-labelledby={`${id}-t`} viewBox={`0 0 ${width} ${height}`} width="100%" height={height}
+      <svg role="img" aria-label={`運動過程 ${durationMinutes} 分鐘：${visible.map((key) => laneInfo[key].label).join('、')}${gap ? `；第 ${gap.fromMinute}–${gap.toMinute} 分鐘心率缺測` : ''}`} viewBox={`0 0 ${width} ${height}`} width="100%" height={height}
         onPointerMove={move} onPointerLeave={() => setHover(null)}>
-        <title id={`${id}-t`}>{`運動過程 ${durationMinutes} 分鐘：${visible.map((key) => laneInfo[key].label).join('、')}${gap ? `；第 ${gap.fromMinute}–${gap.toMinute} 分鐘心率缺測` : ''}`}</title>
         <defs>
           <pattern id={`${id}-gap`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="7" height="7" fill="#fbf0dc" />
@@ -113,7 +112,8 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
                 </g>
               )}
               <text x={6} y={top + 12} fontSize="11.5" fontWeight="750" fill={color}>{laneInfo[key].label}</text>
-              <text x={6} y={top + 26} fontSize="10" fill="#7a7f78">{laneInfo[key].unit}</text>
+              <text x={6} y={top + 25} fontSize="9.5" fill="#7a7f78">{laneInfo[key].unit}</text>
+              <text x={6} y={top + 37} fontSize="9" fill="#8b9499">{laneInfo[key].origin}</text>
               <text x={left - 6} y={top + 10} fontSize="10" textAnchor="end" fill="#7a7f78">{Math.round(high)}</text>
               <text x={left - 6} y={bottom} fontSize="10" textAnchor="end" fill="#7a7f78">{Math.round(low)}</text>
               <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="#e2dccd" />
@@ -147,25 +147,21 @@ export function MetricLanes({ session, lanes, ceiling, laneHeight = 74 }: {
         ))}
       </svg>
       <details className="lanes__table">
-        <summary>用文字看每一分鐘</summary>
-        <label className="filter-control">選擇分鐘
-          <select value={hover ?? ''} onChange={(event) => setHover(event.target.value === '' ? null : Number(event.target.value))}>
-            <option value="">尚未選擇</option>
-            {samples.map((sample) => <option key={sample.minute} value={sample.minute}>第 {sample.minute} 分鐘</option>)}
-          </select>
-        </label>
-        <table className="sessions-table">
-          <caption>逐分鐘讀值。心率缺測只標在心跳，其他仍有的數字照樣列出。</caption>
-          <thead><tr><th>分鐘</th>{visible.map((key) => <th key={key}>{laneInfo[key].label}</th>)}</tr></thead>
-          <tbody>
-            {samples.map((sample) => (
-              <tr key={sample.minute}>
-                <th scope="row"><button type="button" onClick={() => setHover(sample.minute)}>第 {sample.minute} 分鐘</button></th>
-                {visible.map((key) => <td key={key}>{sample[key] ?? (key === 'bpm' && gap && sample.minute >= gap.fromMinute && sample.minute < gap.toMinute ? '缺測' : '—')}</td>)}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <summary>逐分鐘數值對照表（{samples.length} 筆）</summary>
+        <div className="lanes__table-wrap">
+          <table>
+            <caption className="sr-only">逐分鐘讀值。心率缺測只標在心跳，其他仍有的數字照樣列出。</caption>
+            <thead><tr><th>分鐘</th>{visible.map((key) => <th key={key}>{laneInfo[key].label}</th>)}</tr></thead>
+            <tbody>
+              {samples.map((sample) => (
+                <tr key={sample.minute} className={hover === sample.minute ? 'is-active' : undefined}>
+                  <th scope="row"><button type="button" onClick={() => setHover(sample.minute)}>第 {sample.minute} 分</button></th>
+                  {visible.map((key) => <td key={key}>{sample[key] ?? (key === 'bpm' && gap && sample.minute >= gap.fromMinute && sample.minute < gap.toMinute ? '缺測' : '—')}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </details>
     </div>
   );
@@ -200,21 +196,25 @@ export function WeekBars({ days, targetMinutes }: {
   days: { date: string; minutes: number; equipment: Session['equipment'][] }[];
   targetMinutes: number;
 }) {
-  const max = Math.max(targetMinutes, ...days.map((day) => day.minutes));
+  const max = Math.max(1, targetMinutes, ...days.map((day) => day.minutes));
+  const targetPct = Math.min(100, Math.max(0, (100 * targetMinutes) / max));
   return (
     <ol className="week-bars" aria-label="最近七天每日運動分鐘">
-      {days.map((day) => (
-        <li key={day.date}>
-          <span className="week-bars__value">{day.minutes || ''}</span>
-          <span className="week-bars__track">
-            <span className="week-bars__target" style={{ bottom: `${100 * targetMinutes / max}%` }} />
-            {day.minutes > 0 && (
-              <i className="week-bars__fill" style={{ height: `${100 * day.minutes / max}%`, background: equipmentInfo[day.equipment[0]].color }} />
-            )}
-          </span>
-          <small>{weekday(day.date)}<br />{compactDate(day.date)}</small>
-        </li>
-      ))}
+      {days.map((day) => {
+        const fillPct = Math.min(100, Math.max(0, (100 * day.minutes) / max));
+        return (
+          <li key={day.date}>
+            <span className="week-bars__value">{day.minutes || ''}</span>
+            <span className="week-bars__track">
+              <span className="week-bars__target" style={{ bottom: `${targetPct}%` }} />
+              {day.minutes > 0 && (
+                <i className="week-bars__fill" style={{ height: `${fillPct}%`, background: equipmentInfo[day.equipment[0]].color }} />
+              )}
+            </span>
+            <small>{weekday(day.date)}<br />{compactDate(day.date)}</small>
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -231,6 +231,9 @@ export function CompareBar({ label, before, after, unit, max, better = 'up', pla
 }) {
   const diff = Math.round((after - before) * 10) / 10;
   const improved = better === 'up' ? diff > 0 : diff < 0;
+  const safeMax = max > 0 ? max : 1;
+  const beforePct = Math.min(100, Math.max(0, (100 * before) / safeMax));
+  const afterPct = Math.min(100, Math.max(0, (100 * after) / safeMax));
   return (
     <div className="compare-bar">
       <div className="compare-bar__head">
@@ -240,8 +243,8 @@ export function CompareBar({ label, before, after, unit, max, better = 'up', pla
         </span>
       </div>
       {plain && <small className="compare-bar__plain">{plain}</small>}
-      <div className="compare-bar__row"><span>前</span><i style={{ width: `${100 * before / max}%` }} /><b>{before}</b></div>
-      <div className="compare-bar__row compare-bar__row--after"><span>後</span><i style={{ width: `${100 * after / max}%` }} /><b>{after}</b></div>
+      <div className="compare-bar__row"><span>前</span><i style={{ width: `${beforePct}%` }} /><b>{before}</b></div>
+      <div className="compare-bar__row compare-bar__row--after"><span>後</span><i style={{ width: `${afterPct}%` }} /><b>{after}</b></div>
     </div>
   );
 }

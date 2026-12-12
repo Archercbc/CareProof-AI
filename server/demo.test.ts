@@ -172,7 +172,7 @@ test('沒帶 token、格式不對、token 無效、token 有效但 profiles 沒�
 
 test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫入', async (t) => {
   const api = await fixture(t);
-  const tables = ['access_links', 'access_invitations', 'exercise_sessions', 'timeline_events', 'reviews', 'care_tasks', 'help_requests'];
+  const tables = ['access_links', 'access_invitations', 'exercise_sessions', 'timeline_events', 'reviews', 'care_tasks', 'help_requests', 'medication_logs'];
   const snapshotOfDb = async () => [
     ...await Promise.all(tables.map((table) => count(api.db, table))),
     (await api.db.query<{ n: number }>('select count(*) as n from access_links where revoked_at is not null'))[0].n,
@@ -201,6 +201,10 @@ test('每個需要登入的端點不帶 token 都回 401，資料庫沒有被寫
     ['/verify', { role: 'medical', versionId: 'v1', mode: 'original' }],
     ['/reviews', { versionId: 'v1', note: '已查閱' }],
     ['/chat', { message: '你好' }],
+    ['/clinical-brief'],
+    ['/clinical-brief/run', {}],
+    ['/clinical-agent', { action: 'summary' }],
+    ['/medication-logs', { medicationId: 'MED-01', date: '2026-11-20', scheduledTime: '08:00', status: 'taken' }],
   ];
   for (const [path, body] of calls) {
     await api.json<ApiError>(path, body, 401);
@@ -1369,7 +1373,7 @@ test('空庫才種子：兩個 seedCase 同時執行仍只有一份種子', asyn
 const startupTables = [
   'cases', 'case_state', 'access_seed', 'profiles', 'exercise_sessions', 'extra_intake', 'extra_alerts',
   'timeline_events', 'agent_log_entries', 'record_versions', 'care_tasks', 'help_requests',
-  'access_links', 'access_invitations', 'reviews',
+  'access_links', 'access_invitations', 'reviews', 'case_medications', 'medication_logs',
 ];
 
 test('沒種子的資料庫 createApp 會 reject、訊息指向 db:seed，而且什麼都沒寫', async (t) => {
@@ -1557,20 +1561,21 @@ test('接受邀請半途失敗整批回滾：邀請仍是 pending，沒有新連
   assert.equal((await medical.snapshot()).versions.length, 1);
 });
 
-test('具名紀錄重送同內容只留一筆，重建後還在，reset 清空後可再寫入', async (t) => {
+test('具名紀錄重送同內容回 409 只留一筆，重建後還在，reset 清空後可再寫入', async (t) => {
   const first = await fixture(t);
   const medical = await first.login('medical');
   const body = { versionId: 'v1', note: '已查閱第一版紀錄。' };
-  await medical.request<AuthorizedSnapshot>('/reviews', body);
-  const again = await medical.request<AuthorizedSnapshot>('/reviews', body);
-  assert.equal(again.reviews?.length, 1);
+  const created = await medical.request<AuthorizedSnapshot>('/reviews', body);
+  assert.equal(created.reviews?.length, 1);
+  assert.ok(created.reviews?.[0].versionDigest);
+  await medical.request<ApiError>('/reviews', body, 409);
   assert.equal(await count(first.db, 'reviews'), 1);
   await first.stop();
 
   const second = await fixture(t, undefined, first.db);
   const medical2 = await second.login('medical');
   const kept = (await medical2.snapshot()).reviews;
-  assert.deepEqual(kept, again.reviews);
+  assert.deepEqual(kept, created.reviews);
   const elder2 = await second.login('elder');
   await elder2.action({ role: 'elder', action: 'reset' });
   assert.deepEqual((await medical2.snapshot()).reviews, []);
@@ -1789,4 +1794,73 @@ test('含 NUL 或不成對代理字元的輸入被拒絕', async (t) => {
   const elder = await api.login('elder');
   await elder.request<ApiError>('/actions', { role: 'elder', action: 'report', note: '手環\u0000鬆了' }, 400);
   await elder.request<ApiError>('/actions', { role: 'elder', action: 'report', note: '手環\ud800鬆了' }, 400);
+});
+
+test('B7：醫療人員撤除 exercise-summary（僅留 version-verify）時 /api/demo 與 /api/cases 嚴格遮蔽', async (t) => {
+  const api = await fixture(t);
+  const medical = await api.login('medical');
+  await api.db.query(
+    `update access_links set scopes = $1 where case_id = 'CP-001' and account_id = 'medical'`,
+    [['version-verify']],
+  );
+  const snap = await medical.snapshot();
+  assert.deepEqual(snap.sessions, []);
+  assert.equal(snap.plan, null);
+  assert.deepEqual(snap.intake, []);
+  assert.deepEqual(snap.alerts, []);
+  assert.deepEqual(snap.agentLog, []);
+  assert.ok(snap.versions.length >= 1);
+  assert.ok(Array.isArray(snap.reviews));
+
+  const { cases } = await medical.request<{ cases: CaseSummary[] }>('/cases');
+  const cp001 = cases.find((item) => item.id === 'CP-001');
+  assert(cp001);
+  assert.equal(cp001.risk, 'safe');
+  assert.deepEqual(cp001.riskReasons, []);
+});
+
+test('C10–C12：覆核綁定雜湊與筆數快照、補登歷史場次觸發新紀錄提醒、非展示模式停用 reset', async (t) => {
+  const api = await fixture(t);
+  const medical = await api.login('medical');
+  const care = await api.login('care');
+
+  const reviewed = await medical.request<AuthorizedSnapshot>('/reviews', {
+    versionId: 'v1',
+    note: '已確認第一版資料與雜湊。',
+  });
+  const rev = reviewed.reviews?.[0];
+  assert(rev);
+  assert.equal(rev.versionDigest, reviewed.versions[0].versionDigest);
+  assert.equal(rev.sessionCount, reviewed.sessions.length);
+  assert.equal(rev.medLogCount, reviewed.medicationLogs?.length ?? 0);
+  assert.equal(reviewed.newRecordsSinceReview, undefined);
+
+  // 居服員補登歷史日期場次後，覆核提醒須精準偵測新紀錄
+  await care.request('/sessions', {
+    entries: [{ ...loggedDraft, date: '2026-10-15', time: '09:15' }],
+  });
+  const afterSession = await medical.snapshot();
+  assert.deepEqual(afterSession.newRecordsSinceReview, { sessions: 1, medicationLogs: 0 });
+
+  // 非展示模式（demoSwitch=false）停用 reset
+  const { authenticator } = fakeAuthenticator();
+  const prodApp = await createApp({ db: api.db, authenticator, demoSwitch: false });
+  const elderToken = 'test:' + authUserOf('elder');
+  const resetRes = await prodApp.handle(new Request('http://127.0.0.1/api/actions', {
+    method: 'POST',
+    headers: { host: '127.0.0.1', 'content-type': 'application/json', authorization: `Bearer ${elderToken}` },
+    body: JSON.stringify({ role: 'elder', action: 'reset' }),
+  }));
+  assert.equal(resetRes.status, 403);
+});
+
+test('D15：CP-001 補登第一筆新場次進件編號為 INT-06（不與種子 INT-05 碰撞）', async (t) => {
+  const api = await fixture(t);
+  const care = await api.login('care');
+  const updated = await care.request<AuthorizedSnapshot>('/sessions', {
+    entries: [{ ...loggedDraft, date: '2026-11-20', time: '10:00' }],
+  });
+  const intakeIds = updated.intake.map((item) => item.id);
+  assert.equal(new Set(intakeIds).size, intakeIds.length, 'intake ID 不得重複');
+  assert.ok(intakeIds.includes('INT-06'), `預期包含 INT-06，實際為 ${intakeIds.join(', ')}`);
 });

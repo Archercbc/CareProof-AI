@@ -1,5 +1,31 @@
 import type { Equipment, ExercisePlan, Session } from '../shared/demo.js';
+import {
+  planSummary,
+  round1,
+  selectPlanScopeSessions,
+  shiftDateIso,
+  summarizeSessionStats,
+  weekStart,
+  zoneMinutes,
+  type PlanScopeSelection,
+  type PlanSummary,
+  type SessionStatsSummary,
+  type Zones,
+} from '../shared/sessionStats.js';
 import type { IconName } from './icon';
+
+export {
+  planSummary,
+  round1,
+  selectPlanScopeSessions,
+  summarizeSessionStats,
+  weekStart,
+  zoneMinutes,
+  type PlanScopeSelection,
+  type PlanSummary,
+  type SessionStatsSummary,
+  type Zones,
+};
 
 export type DatedSession = Pick<Session, 'date' | 'durationMinutes' | 'missingMinutes' | 'conditions'>;
 
@@ -20,16 +46,29 @@ export function recordedPercent(session: Pick<DatedSession, 'durationMinutes' | 
   return Math.round((100 * (durationMinutes - missingMinutes)) / durationMinutes);
 }
 
-function shiftDate(date: string, days: number) {
-  const day = new Date(`${date}T00:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + days);
-  return day.toISOString().slice(0, 10);
+export function isSinglePointHeartRate(
+  session: Pick<Session, 'samples' | 'durationMinutes' | 'avgBpm'>,
+): boolean {
+  return session.samples.length === 1 && session.durationMinutes > 1 && session.avgBpm !== null;
+}
+
+export function heartRateCoverageLabel(
+  session: Pick<Session, 'samples' | 'durationMinutes' | 'missingMinutes' | 'avgBpm' | 'peakBpm'>,
+): string {
+  if (isSinglePointHeartRate(session)) return '單點人工量測';
+  const hasAnyBpm =
+    session.avgBpm !== null ||
+    session.peakBpm !== null ||
+    session.samples.some((sample) => sample.bpm !== null);
+  if (!hasAnyBpm) return '無心率明細';
+  const pct = recordedPercent(session);
+  return pct === null ? '無心率明細' : `心率覆蓋 ${pct}%`;
 }
 
 export function weeklyActivity(sessions: readonly Pick<Session, 'date' | 'durationMinutes' | 'equipment'>[], throughDate: string) {
   if (Number.isNaN(Date.parse(throughDate))) return [];
   return Array.from({ length: 7 }, (_, index) => {
-    const date = shiftDate(throughDate, index - 6);
+    const date = shiftDateIso(throughDate, index - 6);
     const today = sessions.filter((session) => session.date === date);
     return {
       date,
@@ -47,28 +86,6 @@ export function compactDate(date: string) {
 const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
 export function weekday(date: string) {
   return weekdays[new Date(`${date}T00:00:00Z`).getUTCDay()];
-}
-
-// 以星期一為一週起點
-export function weekStart(date: string) {
-  const day = new Date(`${date}T00:00:00Z`).getUTCDay();
-  return shiftDate(date, -((day + 6) % 7));
-}
-
-// 本期按連續日曆週計算，從計畫起日算到最新一場，包含沒有紀錄的週。
-export function planSummary(sessions: readonly Session[], plan: ExercisePlan | null) {
-  const current = plan ? sessions.filter(({ date }) => date >= plan.startDate) : [];
-  const end = current.reduce((latest, { date }) => date > latest ? date : latest, '');
-  const weeks = plan && end
-    ? 1 + (Date.parse(weekStart(end)) - Date.parse(weekStart(plan.startDate))) / (7 * 86400000)
-    : 0;
-  const targetSessions = weeks * (plan?.weeklySessions ?? 0);
-  const percent = targetSessions ? Math.round(100 * current.length / targetSessions) : null;
-  // 人工單點和設備逐分鐘紀錄都可確認超限讀值，不能從單點推算持續時間。
-  const counts = plan ? current.map(({ samples }) =>
-    samples.filter(({ bpm }) => bpm !== null && bpm > plan.bpmCeiling).length) : [];
-  const overCeiling = { readings: counts.reduce((sum, count) => sum + count, 0), sessions: counts.filter(Boolean).length };
-  return { sessions: current, end, weeks, targetSessions, percent, overCeiling };
 }
 
 // 本週遵從度：已完成場次、分鐘與醫療團隊安排相比
@@ -91,7 +108,7 @@ export function weekSummary(sessions: readonly Session[], plan: ExercisePlan | n
 
 export function previousWeek(sessions: readonly Session[], plan: ExercisePlan | null, throughDate: string) {
   const start = weekStart(throughDate);
-  return weekSummary(sessions.filter((session) => session.date < start), plan, shiftDate(start, -1));
+  return weekSummary(sessions.filter((session) => session.date < start), plan, shiftDateIso(start, -1));
 }
 
 // METs 的白話說法：以日常活動比喻運動強度
@@ -106,28 +123,6 @@ export function metsPlain(mets: number) {
 // 熱量估計：METs × 體重 × 小時
 export function kcal(session: Pick<Session, 'avgMets' | 'durationMinutes'>, weightKg = 57) {
   return Math.round(session.avgMets * weightKg * session.durationMinutes / 60);
-}
-
-export type Zones = { easy: number; target: number; hard: number };
-
-// 依每分鐘 METs 分成「輕鬆、剛好、偏累」三區；沒有逐分鐘資料時以平均值估計
-export function zoneMinutes(session: Session, plan: ExercisePlan | null): Zones {
-  const low = plan?.metsLow ?? 2.5;
-  const high = plan?.metsHigh ?? 4;
-  const zones = { easy: 0, target: 0, hard: 0 };
-  const minutes = session.samples.slice(0, -1);
-  if (!minutes.length) {
-    const zone = session.avgMets < low ? 'easy' : session.avgMets > high ? 'hard' : 'target';
-    zones[zone] = session.durationMinutes;
-    return zones;
-  }
-  for (const { mets } of minutes) {
-    if (mets === null) continue;
-    if (mets < low) zones.easy += 1;
-    else if (mets > high) zones.hard += 1;
-    else zones.target += 1;
-  }
-  return zones;
 }
 
 export type QualityFilter = 'all' | 'complete' | 'gap';

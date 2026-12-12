@@ -9,7 +9,7 @@ export type CaseCard = Omit<CaseSummary, 'risk' | 'riskReasons'>;
 
 export async function listSharedCases(db: Db, accountId: string, institution: string, at: string) {
   // 和 findActiveLink 一樣，每案只採用最新一筆有效授權。
-  const rows = await db.query<CaseCard & { pending_help: boolean; exercise_detail: boolean }>(
+  const rows = await db.query<CaseCard & { pending_help: boolean; exercise_detail: boolean; exercise_summary: boolean }>(
     `with active_links as (
        select distinct on (l.case_id) l.case_id, l.scopes, p.role
        from access_links l join profiles p on p.id = l.account_id
@@ -19,7 +19,8 @@ export async function listSharedCases(db: Db, accountId: string, institution: st
        order by l.case_id, l.seq desc
      )
      select c.id, c.name, c.age, h.case_id is not null as pending_help,
-       'exercise-detail' = any(l.scopes) as exercise_detail
+       'exercise-detail' = any(l.scopes) as exercise_detail,
+       'exercise-summary' = any(l.scopes) as exercise_summary
      from cases c join case_state s on s.case_id = c.id
      join active_links l on l.case_id = c.id
      left join help_requests h on h.case_id = c.id and h.status = 'notified'
@@ -28,10 +29,11 @@ export async function listSharedCases(db: Db, accountId: string, institution: st
      order by pending_help desc, c.id`,
     [accountId, institution, at],
   );
-  return rows.map(({ pending_help, exercise_detail, ...card }) => ({
+  return rows.map(({ pending_help, exercise_detail, exercise_summary, ...card }) => ({
     ...card,
     ...(pending_help ? { pendingHelp: true as const } : {}),
     exerciseDetail: exercise_detail,
+    exerciseSummary: exercise_summary,
   }));
 }
 

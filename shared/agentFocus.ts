@@ -33,8 +33,8 @@ export function availableAgentFocusTopics(role: Role, access: TopicAccess): read
   if (role === 'family') {
     return topicsByRole.family.filter((topic) => topic === 'care-progress' ? access.care : access.exercise);
   }
-  if (role === 'medical' && !access.versions) {
-    return topicsByRole.medical.filter((topic) => topic !== 'version-history');
+  if (role === 'medical') {
+    return topicsByRole.medical.filter((topic) => (topic === 'version-history' ? access.versions : access.exercise));
   }
   return topicsByRole[role];
 }

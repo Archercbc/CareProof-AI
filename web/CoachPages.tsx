@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Baseline, DemoSnapshot, Equipment, Session } from '../shared/demo.js';
 import { CompareBar, laneInfo, MetricLanes, Sparkline, TrendChart, ZoneBar } from './charts';
 import { Icon } from './icon';
-import { compactDate, equipmentInfo, latestFirst, recordedPercent, weekday, weekStart, weekSummary, zoneMinutes } from './sessionAnalytics';
+import { compactDate, equipmentInfo, heartRateCoverageLabel, latestFirst, weekday, weekStart, weekSummary, zoneMinutes } from './sessionAnalytics';
 import { Badge, CardTitle, CountUp, displayTime, Term } from './ui';
 
 type EquipmentFilter = 'all' | Equipment;
@@ -92,7 +92,7 @@ export function CoachSessions({ snapshot }: { snapshot: DemoSnapshot }) {
           <section className="card session-detail">
             <div className="section-header">
               <CardTitle title={`${displayTime(selected.date)} ${selected.time}・${equipmentInfo[selected.equipment].label}`} detail={`${selected.id}・${selected.source}・${selected.conditions}`} icon={equipmentInfo[selected.equipment].icon} />
-              <Badge tone={selected.gap ? 'amber' : 'teal'}>心率覆蓋 {recordedPercent(selected)}%</Badge>
+              <Badge tone={selected.gap ? 'amber' : 'teal'}>{heartRateCoverageLabel(selected)}</Badge>
             </div>
             <dl className="stat-grid">
               <Stat label="運動時間" value={selected.durationMinutes} unit={`/ ${selected.targetMinutes} 分`} tone={selected.durationMinutes < selected.targetMinutes ? 'warn' : undefined} />

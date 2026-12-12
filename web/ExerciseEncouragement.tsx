@@ -93,7 +93,9 @@ function RuleEditor({ initial, plan, hasElderAccount, saving, refreshing, onSave
             <small id="exercise-minutes-help">超過這個分鐘數，在專業工作台標記運動量偏高。</small>
           </div>
         </div>
-        <p className="exercise-rule__explain">兩項條件同時成立時，優先標記分鐘偏高。有待確認的安全事件或紀錄不足時，暫緩送出鼓勵。</p>
+        <p className="exercise-rule__explain">
+          兩項條件同時成立時，優先標記分鐘偏高。有待確認的安全事件或紀錄不足時，暫緩送出鼓勵。此門檻僅供站內週次觀察與關懷提醒，不構成或變更現行醫囑運動處方（心率／強度上限仍以運動安排為準）。
+        </p>
         <button className="button button--primary" type="submit" disabled={refreshing}>{saving ? '儲存中…' : '儲存規則'}</button>
       </fieldset>
       {notice && <p className="status-message" role="status">{notice}</p>}

@@ -4,7 +4,7 @@ import { createDemo, digestSource, initialState } from '../demo.js';
 import type { SessionDraft } from '../../shared/demo.js';
 import { lockCase } from './cases.js';
 import type { Db } from './db.js';
-import { loadDemo, saveDemo, seedDemo } from './demo-store.js';
+import { loadDemo, resetDemo, saveDemo, seedDemo } from './demo-store.js';
 import { openTestDb } from './testing.js';
 
 const caseId = 'CP-001';
@@ -203,4 +203,46 @@ test('saveDemo：sourceDigest 與載入時不同就拒絕寫回', async (t) => {
     loaded.state.sourceDigest = 'another-digest';
     await saveDemo(tx, caseId, loaded);
   }), /sourceDigest/);
+});
+
+test('唯一鍵、檢查約束與 resetDemo：case_medications 與 medication_logs', async (t) => {
+  const db = await seeded(t);
+  const validMed: NewRow = {
+    case_id: caseId, id: 'MED-90', seq: 90, name: '測試藥', generic_name: 'Test',
+    category: 'other', category_label: '其他', dose: '1 mg', frequency: '每日 1 次',
+    scheduled_times: '["08:00"]', indication: '測試', prescribed_by: '測試科',
+    active: true, exercise_flags: '[]', exercise_guidance: '無', linked_indicators: '[]',
+  };
+  await rejected(db, 'case_medications', { ...validMed, category: 'invalid_cat' });
+  await rejected(db, 'case_medications', { ...validMed, case_id: 'NOPE' });
+  await insert(db, 'case_medications', validMed);
+  // 同 seq 不同 id 觸發 unique (case_id, seq)
+  await rejected(db, 'case_medications', { ...validMed, id: 'MED-91' });
+
+  const validLog: NewRow = {
+    case_id: caseId, id: 'MLOG-90', seq: 90, medication_id: 'MED-90',
+    log_date: '2026-11-25', scheduled_time: '08:00', status: 'taken',
+    logged_at: '2026-11-25T00:00:00.000Z', recorded_by: '測試者', note: null,
+  };
+  await rejected(db, 'medication_logs', { ...validLog, status: 'bogus' });
+  await rejected(db, 'medication_logs', { ...validLog, medication_id: 'MED-NONE' });
+  await insert(db, 'medication_logs', validLog);
+  // 同 seq 不同 id
+  await rejected(db, 'medication_logs', { ...validLog, id: 'MLOG-91', log_date: '2026-11-26' });
+  // 同 (case_id, medication_id, log_date, scheduled_time) 重複打卡
+  await rejected(db, 'medication_logs', { ...validLog, id: 'MLOG-92', seq: 92 });
+
+  // on delete cascade：刪除父藥項連帶清除子服藥紀錄
+  await db.query(`delete from case_medications where case_id = $1 and id = 'MED-90'`, [caseId]);
+  const [rem] = await db.query<{ n: number }>(`select count(*)::int as n from medication_logs where case_id = $1 and medication_id = 'MED-90'`, [caseId]);
+  assert.equal(rem.n, 0);
+
+  // resetDemo 乾淨重置並維持 medications_seeded = true
+  await db.transaction(async (tx) => {
+    await lockCase(tx, caseId);
+    await resetDemo(tx, caseId, initialState());
+  });
+  const reloaded = await loadDemo(db, caseId);
+  assert.equal(reloaded.state.medications.length, 2);
+  assert.equal(reloaded.state.medicationLogs.length, 14);
 });

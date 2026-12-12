@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Account, AuthSession, ClinicalAgentAction, ShareDays } from '../shared/access.js';
-import type { ActionRequest, ApiError, Equipment, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
+import { CLINICAL_FOCUS_KEYS, type ClinicalFocusKey } from '../shared/clinical.js';
+import type { ActionRequest, ApiError, Equipment, MedicationLogDraft, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
 import { reminderCopy } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
 import { readAgentFocus, saveAgentFocus } from './agent-focus.js';
@@ -90,6 +91,63 @@ function readDate(value: unknown) {
 function readClock(value: unknown) {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new DemoError(400, '請輸入有效時間。');
   return value;
+}
+
+const VALID_FOCUS = new Set<string>(CLINICAL_FOCUS_KEYS);
+
+function readFocusList(items: readonly string[]): ClinicalFocusKey[] {
+  const unique: ClinicalFocusKey[] = [];
+  for (const raw of items) {
+    const key = raw.trim();
+    if (!key || !VALID_FOCUS.has(key)) {
+      throw new DemoError(400, '無效的臨床指標焦點');
+    }
+    const typed = key as ClinicalFocusKey;
+    if (!unique.includes(typed)) unique.push(typed);
+  }
+  if (unique.length === 0) {
+    throw new DemoError(400, '無效的臨床指標焦點');
+  }
+  return unique;
+}
+
+function readFocusQuery(request: Request): ClinicalFocusKey[] | undefined {
+  const params = new URL(request.url).searchParams;
+  if (!params.has('focus')) return undefined;
+  const raw = params.get('focus') ?? '';
+  if (raw.trim() === '') throw new DemoError(400, '無效的臨床指標焦點');
+  return readFocusList(raw.split(','));
+}
+
+function readFocusBody(value: unknown): ClinicalFocusKey[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new DemoError(400, '無效的臨床指標焦點');
+  }
+  if (!value.every((item): item is string => typeof item === 'string')) {
+    throw new DemoError(400, '無效的臨床指標焦點');
+  }
+  return readFocusList(value);
+}
+
+function readMedicationLogDraft(input: unknown): MedicationLogDraft {
+  const body = readObject(input);
+  const medicationId = readText(body.medicationId, 40, '請選擇現行用藥項目。');
+  const date = readDate(body.date);
+  const scheduledTime = readClock(body.scheduledTime);
+  if (body.status !== 'taken' && body.status !== 'missed' && body.status !== 'delayed') {
+    throw new DemoError(400, '請選擇有效的服藥狀態（taken、missed 或 delayed）。');
+  }
+  let note: string | undefined;
+  if (body.note !== undefined && body.note !== null) {
+    if (typeof body.note !== 'string') {
+      throw new DemoError(400, '服藥備註請輸入文字。');
+    }
+    if (body.note.trim().length > 0) {
+      note = readText(body.note, 120, '服藥備註請在 120 字以內。');
+    }
+  }
+  return { medicationId, date, scheduledTime, status: body.status, ...(note ? { note } : {}) };
 }
 
 function readEquipment(value: unknown): Equipment {
@@ -499,6 +557,9 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
   route('POST', '/actions', async ({ request, body }) => {
     const { account, owner, link, demo, caseId, access } = await requireCase(request);
     const action = readAction(body, account);
+    if (action.action === 'reset' && !demoSwitch) {
+      throw new DemoError(403, '非展示模式已停用資料重設功能，以保護已簽署紀錄。');
+    }
     if (actionRoles[action.action] === 'elder' && !owner) throw new DemoError(403, '這項操作只限個案本人。');
     if (account.role === 'care' && !hasScope(link, 'care-workflow')) throw deniedCareWork();
     // 檢查和寫入在同一個上鎖的交易裡，撤回居服員連結的人不會插在中間
@@ -524,16 +585,23 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     // 版本存在的檢查、寫入、回應用的資料都在同一個上鎖的交易裡，reset 不會插在中間
     const { snapshot, reviews } = await demo.withCase(async (tx, state) => {
       if (!await access.hasScopeIn(tx, account.id, 'version-verify')) throw deniedVersionAccess();
-      if (!state.versions.some(({ view }) => view.id === versionId)) {
+      const storedVersion = state.versions.find(({ view }) => view.id === versionId);
+      if (!storedVersion) {
         throw new DemoError(404, '找不到這筆紀錄版本。');
       }
-      await addReview(tx, caseId, {
+      const inserted = await addReview(tx, caseId, {
         id: randomUUID(),
         versionId,
         author: { id: account.id, name: account.name, organization: account.organization },
         recordedAt: new Date(now()).toISOString(),
         note,
+        versionDigest: storedVersion.view.versionDigest,
+        sessionCount: state.sessions.length,
+        medLogCount: state.medicationLogs.length,
       });
+      if (!inserted) {
+        throw new DemoError(409, '相同版本與內容的具名覆核已存在，無需重複送出。');
+      }
       return { snapshot: await demo.view(state, tx), reviews: await listReviews(tx, caseId) };
     });
     return project(snapshot, owner, link, reviews);
@@ -557,27 +625,38 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     if (account.role !== 'medical') {
       throw new DemoError(403, '此專業資料預審僅開放醫療人員使用。');
     }
+    if (!hasScope(link, 'exercise-summary')) {
+      throw new DemoError(403, '這份個案授權未包含運動摘要，無法進行專業資料預審。');
+    }
+    const focus = readFocusQuery(request);
     const snapshot = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
-    return buildClinicalBrief(snapshot, link, new Date(now()).toISOString());
+    return buildClinicalBrief(snapshot, link, new Date(now()).toISOString(), { focus });
   });
-  route('POST', '/clinical-brief/run', async ({ request }) => {
+  route('POST', '/clinical-brief/run', async ({ request, body }) => {
     const { account, owner, link, demo, caseId, access } = await requireCase(request);
     if (account.role !== 'medical') {
       throw new DemoError(403, '此專業資料預審僅開放醫療人員使用。');
     }
+    if (!hasScope(link, 'exercise-summary')) {
+      throw new DemoError(403, '這份個案授權未包含運動摘要，無法進行專業資料預審。');
+    }
+    const parsedBody = body === undefined ? {} : readObject(body);
+    const focus = readFocusBody(parsedBody.focus);
     const at = new Date(now()).toISOString();
     const current = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
-    const brief = buildClinicalBrief(current, link, at);
+    let brief = buildClinicalBrief(current, link, at, { focus });
     await demo.logAgent({
       time: at,
       agent: 'medical',
       kind: 'agent',
       title: '專業資料 Agent 主動完成回診預審',
-      detail: `${brief.trigger}；完成 4 項受控工具檢核（標註 ${brief.highlights.length} 項回診焦點），${brief.handoff.pendingReview ? `移交 ${brief.handoff.versionId?.toUpperCase()} 具名覆核給醫師。` : '版本已確認覆核狀態。'}`,
-    }, async (tx) => {
+      detail: `${brief.trigger}；完成 ${brief.steps.length} 項受控工具檢核（標註 ${brief.highlights.length} 項回診焦點），${brief.handoff.pendingReview ? `移交 ${brief.handoff.versionId?.toUpperCase()} 具名覆核給醫師。` : '版本已確認覆核狀態。'}`,
+    }, async (tx, state) => {
       if (!await access.hasScopeIn(tx, account.id, 'exercise-summary')) {
         throw new DemoError(403, '這份個案授權已失效。');
       }
+      const lockedSnap = project(await demo.view(state, tx), owner, link, await listReviews(tx, caseId));
+      brief = buildClinicalBrief(lockedSnap, link, at, { focus });
     });
     return brief;
   });
@@ -586,28 +665,58 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     if (account.role !== 'medical') {
       throw new DemoError(403, '此專業資料助理僅開放醫療人員使用。');
     }
+    if (!hasScope(link, 'exercise-summary')) {
+      throw new DemoError(403, '這份個案授權未包含運動摘要，無法使用專業資料助理。');
+    }
     const input = readObject(body);
-    const validActions: ClinicalAgentAction[] = ['summary', 'alerts', 'vitals', 'strength', 'baselines', 'versions', 'prescription'];
+    const validActions: ClinicalAgentAction[] = [
+      'summary', 'alerts', 'vitals', 'strength', 'baselines', 'versions', 'indicators', 'medications', 'prescription',
+    ];
     const action = typeof input.action === 'string' && validActions.includes(input.action as ClinicalAgentAction)
       ? input.action as ClinicalAgentAction
       : undefined;
-    const message = typeof input.message === 'string' ? input.message.trim() : '';
-    if (!action && !message) throw new DemoError(400, '請選擇快捷指令或輸入臨床查詢內容。');
-    if (message.length > 240) throw new DemoError(400, '查詢內容請在 240 字以內。');
-    const snapshot = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
-    const reply = clinicalAgentReply({ action, message }, snapshot, link);
+    const rawMessage = typeof input.message === 'string' ? input.message.trim() : '';
+    if (!action && !rawMessage) throw new DemoError(400, '請選擇快捷指令或輸入臨床查詢內容。');
+    const message = rawMessage ? readText(rawMessage, 240, '查詢內容請在 240 字以內。') : '';
+    const focus = readFocusBody(input.focus);
+    const at = new Date(now()).toISOString();
+    const rawSnapshot = await demo.snapshot();
+    const snapshot = project(rawSnapshot, owner, link, await listReviews(db, caseId));
+    const reply = clinicalAgentReply({ action, message, focus }, snapshot, link, at, {
+      guardMedications: rawSnapshot.medications,
+    });
+    // 日誌防洩漏不變量：medications 查詢禁止將藥名與漏服細節寫入 agent_log_entries
+    const logDetail = reply.action === 'medications'
+      ? '已彙整授權用藥與近期服藥遵從統計（明細見授權用藥視圖）。'
+      : reply.summary;
     await demo.logAgent({
-      time: new Date(now()).toISOString(),
+      time: at,
       agent: 'medical',
       kind: reply.blocked ? 'rule' : 'agent',
       title: reply.blocked ? '安全護欄：攔截處方／診斷請求' : `專業資料 Agent：${reply.title}`,
-      detail: reply.summary,
+      detail: logDetail,
     }, async (tx) => {
       if (!await access.hasScopeIn(tx, account.id, 'exercise-summary')) {
         throw new DemoError(403, '這份個案授權已失效。');
       }
     });
     return reply;
+  });
+  route('POST', '/medication-logs', async ({ request, body }) => {
+    const { account, owner, link, demo, caseId, access } = await requireCase(request);
+    const canLog = owner || (account.role === 'care' && hasScope(link, 'care-workflow'));
+    if (!canLog) {
+      throw new DemoError(403, '僅長輩本人或具居服工作流授權之居服員可登錄服藥紀錄。');
+    }
+    const draft = readMedicationLogDraft(body);
+    const recordedBy = owner ? `${account.name}（長輩自記）` : `${account.name}（居服員）`;
+    const at = new Date(now()).toISOString();
+    const updated = await demo.recordMedicationLog(draft, recordedBy, at, owner ? undefined : async (tx) => {
+      if (!await access.hasScopeIn(tx, account.id, 'care-workflow')) {
+        throw new DemoError(403, '這份個案授權已失效。');
+      }
+    }, { demoSwitch });
+    return project(updated, owner, link, await listReviews(db, caseId));
   });
 
   const notFound = () => json(failure('找不到這個 API。'), 404);
