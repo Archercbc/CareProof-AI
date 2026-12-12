@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Account, AuthSession, ClinicalAgentAction, ShareDays } from '../shared/access.js';
 import { CLINICAL_FOCUS_KEYS, type ClinicalFocusKey } from '../shared/clinical.js';
 import type { ActionRequest, ApiError, Equipment, MedicationLogDraft, Role, SessionDraft, VerifyRequest } from '../shared/demo.js';
-import { reminderCopy } from '../shared/reminders.js';
+import { reminderCopy, reminderKinds, type ReminderDraft } from '../shared/reminders.js';
 import { createAccess, defaultCaseId, hasScope } from './access.js';
 import { readAgentFocus, saveAgentFocus } from './agent-focus.js';
 import type { Authenticator } from './auth.js';
@@ -91,6 +91,14 @@ function readDate(value: unknown) {
 function readClock(value: unknown) {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new DemoError(400, '請輸入有效時間。');
   return value;
+}
+
+function readPendingReminder(input: unknown): ReminderDraft | undefined {
+  if (input === undefined) return;
+  const draft = readObject(input);
+  const kind = reminderKinds.find((item) => item === draft.kind);
+  if (!kind) throw new DemoError(400, '請確認提醒項目。');
+  return { kind, time: draft.time === null ? null : readClock(draft.time) };
 }
 
 const VALID_FOCUS = new Set<string>(CLINICAL_FOCUS_KEYS);
@@ -611,9 +619,12 @@ export async function createApp({ db, authenticator, push, pushAuthDb = db, now 
     if (account.role !== 'elder' && account.role !== 'family') {
       throw new DemoError(403, '此照護助理開放長輩與家屬使用。');
     }
-    const message = readText(readObject(body).message, 240, '請輸入 1 至 240 字的訊息。');
-    const result = chatReply(message, project(await demo.snapshot(), owner, link, await listReviews(db, caseId)), owner, link);
-    if (owner && account.role === 'elder' && result.intent === 'reminders') {
+    const input = readObject(body);
+    const message = readText(input.message, 240, '請輸入 1 至 240 字的訊息。');
+    const pending = owner && account.role === 'elder' ? readPendingReminder(input.pendingReminder) : undefined;
+    const context = project(await demo.snapshot(), owner, link, await listReviews(db, caseId));
+    const result = chatReply(message, context, owner, link, pending);
+    if (owner && account.role === 'elder' && result.intent === 'reminders' && !result.reminderDraft) {
       const reminders = await readReminders(db, { id: account.id, authUserId });
       const times = reminders.map(({ time, kind }) => time + ' ' + reminderCopy[kind].label).join('、');
       result.reply = (times ? '每天的提醒有 ' + times + '。' : '目前尚未設定提醒。') + result.reply;

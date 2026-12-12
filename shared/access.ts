@@ -6,6 +6,7 @@ import type {
 } from './clinical.js';
 import type { DemoSnapshot, Role } from './demo.js';
 import type { RiskLevel } from './risk.js';
+import type { ReminderDraft } from './reminders.js';
 
 export type Account = {
   id: string;
@@ -71,6 +72,7 @@ export type AuthSession = { account: Account | null };
 export type ChatResult = {
   reply: string;
   intent: 'record' | 'status' | 'scope' | 'help' | 'report' | 'chat' | 'reminders';
+  reminderDraft?: ReminderDraft;
 };
 
 export type ClinicalAgentAction =

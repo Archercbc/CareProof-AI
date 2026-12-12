@@ -17,7 +17,9 @@ import {
 import { buildClinicalIndicatorReport } from '../shared/clinicalIndicators.js';
 import type { CareStatus, DemoSnapshot, MedicationItem, Session } from '../shared/demo.js';
 import { buildMedicalViewpoint, buildMedicationContext } from '../shared/medications.js';
+import type { ReminderDraft } from '../shared/reminders.js';
 import { planSummary, selectPlanScopeSessions, summarizeSessionStats } from '../shared/sessionStats.js';
+import { proposeReminder } from './chat-reminder.js';
 
 // 摘要層：保留運動量與強度，移除逐分鐘取樣、心率與來源；居服員另可看運動前後量測
 function summary(session: Session, keepVitals = false): Session {
@@ -165,7 +167,9 @@ function smallTalk(message: string, name: string): ChatResult {
   return { intent: 'scope', reply: '這句我還沒聽懂。可以跟我聊聊心情，或問我怎麼看提醒和運動紀錄。' };
 }
 
-export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: boolean, link: Link | null): ChatResult {
+export function chatReply(
+  message: string, snapshot: AuthorizedSnapshot, owner: boolean, link: Link | null, pendingReminder?: ReminderDraft,
+): ChatResult {
   if (/求助|需要幫忙|救命|不適|不舒服|頭暈|頭痛|胸口?(?:很|好|有點)?[痛悶]|肚子痛|[跌摔]倒|昏倒|呼吸困難|(?:不能|無法)呼吸|喘不過氣|很喘/.test(message)) {
     return {
       intent: 'help',
@@ -182,14 +186,18 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
         : '你目前可查閱：' + (link?.scopes.map((scope) => scopeLabels[scope]).join('、') ?? '無有效授權') + '。',
     };
   }
-  if (owner && message.includes('藥')) {
-    if (/提醒|通知/.test(message) && !/劑量|幾顆|幾粒|幾次|多少|補吃|漏服|停藥|副作用|吃過|吃了/.test(message)) {
-      return { intent: 'reminders', reply: '請先看藥袋上的用藥時間，再按「查看我的提醒」設定吃藥通知。' };
+  if (owner) {
+    if (message.includes('藥') && (!/提醒|通知/.test(message) || /劑量|幾顆|幾粒|幾次|多少|補吃|漏服|停藥|副作用|吃過|吃了/.test(message))) {
+      return { intent: 'scope', reply: '我無法確認你是否吃過藥。用藥請依照藥袋指示，有疑問請問藥師或醫師。' };
     }
-    return { intent: 'scope', reply: '我無法確認你是否吃過藥。用藥請依照藥袋指示，有疑問請問藥師或醫師。' };
-  }
-  if (owner && /提醒|喝水|補水|推播/.test(message)) {
-    return { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
+    const proposal = proposeReminder(message, pendingReminder);
+    if (proposal) return proposal;
+    if (message.includes('藥')) {
+      return { intent: 'reminders', reply: '請先看藥袋上的用藥時間，再按「查看我的提醒」核對吃藥通知。' };
+    }
+    if (/提醒|喝水|補水|推播/.test(message)) {
+      return { intent: 'reminders', reply: '按「查看我的提醒」，就能查看或調整喝水、運動和吃藥的通知時間。' };
+    }
   }
   if (/進度|照護|回訪|待辦|接手|確認/.test(message)) {
     if (snapshot.familyCanViewCareStatus === false) {
@@ -213,6 +221,9 @@ export function chatReply(message: string, snapshot: AuthorizedSnapshot, owner: 
         ? '你可以使用「回報配戴情形」登記本人說明，送出後由居服員確認。'
         : '長輩可從自己的工作區回報配戴情形，你可以在家屬摘要查看後續進度。',
     };
+  }
+  if (owner && /運動的?通知|通知我.*運動/.test(message)) {
+    return { intent: 'reminders', reply: '按「查看我的提醒」，可以核對運動通知時間。' };
   }
   if (owner && /加油|鼓勵|打氣/.test(message)) {
     return { intent: 'chat', reply: `${snapshot.person.name}，我幫你加油！照著自己的步調來，每一小步都算數。` };

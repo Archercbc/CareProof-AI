@@ -20,7 +20,7 @@ const exerciseEncouragementPage: PageEntry = {
 // 每個角色在側邊欄看到的工作頁面
 export const rolePages: Record<Role, PageEntry[]> = {
   elder: [
-    { id: 'elder-agent', label: '照護小幫手', icon: 'agent', title: '照護小幫手', lead: '查這場運動、查看提醒，或聊聊今天的心情。' },
+    { id: 'elder-agent', label: '照護小幫手', icon: 'agent', title: '照護小幫手', lead: '告訴小幫手幾點提醒你喝水、運動或吃藥，也可以聊聊今天的心情。' },
     { id: 'elder-today', label: '今天的運動', icon: 'home', title: '今天的運動', lead: '查看這場運動的時間、身體感受和照護進度。' },
     { id: 'elder-reminders', label: '我的提醒', icon: 'help', title: '我的提醒', lead: '依照每天的作息，設定喝水、運動和吃藥時間。' },
     { id: 'elder-history', label: '運動日曆', icon: 'calendar', title: '運動日曆', lead: '這個月每一天動了什麼。' },

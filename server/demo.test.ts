@@ -461,6 +461,12 @@ test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不�
   await elder.request('/reminders', { reminders: [water], previous: initial.reminders }, 409);
   const chat = await elder.request<ChatResult>('/chat', { message: '我的提醒' });
   assert.match(chat.reply, /10:15 喝水.*17:30 吃藥/);
+  const requestDraft = { message: '每天早上九點提醒我喝水' };
+  const draft = await elder.request<ChatResult>('/chat', requestDraft);
+  assert.deepEqual(draft.reminderDraft, { kind: 'water', time: '09:00' });
+  assert.doesNotMatch(draft.reply, /10:15|17:30|已新增/);
+  assert.deepEqual(await elder.request('/reminders'), { ...saved, publicKey: null });
+  assert.equal((await family.request<ChatResult>('/chat', requestDraft)).reminderDraft, undefined);
   assert.doesNotMatch((await family.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /17:30/);
   for (const reminders of [[water, water], [{ ...water, time: '24:00' }], [{ ...water, kind: 'other' }], ['10:15']]) {
     await elder.request('/reminders', { reminders, previous: saved.reminders }, 400);
@@ -471,6 +477,27 @@ test('長輩本人可以更改提醒，拒絕重複和無效時間，家屬不�
   await elder.request('/reminders', { reminders: [], previous: saved.reminders });
   assert.match((await elder.request<ChatResult>('/chat', { message: '我的提醒' })).reply, /尚未設定/);
   assert.deepEqual(await elder.request('/reminders'), { reminders: [], publicKey: null });
+});
+
+test('長輩可以更正未確認提醒；查詢仍讀取已儲存的清單', async (t) => {
+  const api = await fixture(t);
+  const elder = await api.login('elder');
+  const family = await api.login('family');
+  const original = await elder.request('/reminders');
+  const pendingReminder = { kind: 'medication', time: null };
+  const correction = { message: '改成晚上九點', pendingReminder };
+  const revised = await elder.request<ChatResult>('/chat', correction);
+  assert.deepEqual(revised.reminderDraft, { kind: 'medication', time: '21:00' });
+  const query = await elder.request<ChatResult>('/chat', {
+    message: '我的吃藥提醒在晚上八點嗎？', pendingReminder: revised.reminderDraft,
+  });
+  assert.equal(query.reminderDraft, undefined);
+  assert.match(query.reply, /10:00 喝水/);
+  assert.equal((await family.request<ChatResult>('/chat', correction)).reminderDraft, undefined);
+  for (const invalid of [{ kind: 'other', time: null }, { kind: 'water', time: '26:00' }]) {
+    await elder.request('/chat', { ...correction, pendingReminder: invalid }, 400);
+  }
+  assert.deepEqual(await elder.request('/reminders'), original);
 });
 
 test('裝置推播只會送到本人已登記的瀏覽器，拒絕內網網址與無效金鑰', async (t) => {

@@ -401,21 +401,6 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
   function renderPage() {
     if (!snapshot) return null;
     switch (page) {
-      case 'elder-agent': return (
-        <div className="dashboard-stack">
-          <Assistant
-            onAccessLost={handleAccessError}
-            mode="page"
-            context={{ person: snapshot.person.name, session }}
-            onFollow={(intent) => {
-              if (intent === 'reminders') return move('elder-reminders');
-              if (intent === 'report') setOpenReport(true);
-              move(intent === 'status' ? 'agents' : 'elder-today');
-            }}
-          />
-          {agentFocus}
-        </div>
-      );
       case 'elder-today': return session && <ElderToday snapshot={snapshot} session={session} runAction={runAction} busy={busy} openReport={openReport} onOpened={closeReportPrompt} onOpenBasis={() => move('agents')} />;
       case 'elder-history': return <ElderHistory snapshot={snapshot} />;
       case 'elder-body': return <ElderBody snapshot={snapshot} />;
@@ -530,6 +515,23 @@ function CaseWorkspace({ account, demoSwitch, onSwitch, onSignOut, onUnauthorize
           {page !== 'team' && (caseState === 'ready' || keepFamilyEditor) && renderPage()}
           {role === 'elder' && caseState === 'ready' && (page === 'elder-today' || page === 'elder-reminders') && <ExerciseEncouragementInbox />}
         </div>
+        {/* 同一位長輩切頁時保留聊天與儲存請求；離開帳號或失去個案權限時一併卸載。 */}
+        {role === 'elder' && snapshot && caseState !== 'unlinked' && (
+          <div className="dashboard-stack">
+            <Assistant
+              mode={page === 'elder-agent' && caseState === 'ready' ? 'page' : 'background'}
+              onReturnToChat={() => move('elder-agent')}
+              onAccessLost={handleAccessError}
+              context={{ person: snapshot.person.name, session }}
+              onFollow={(intent) => {
+                if (intent === 'reminders') return move('elder-reminders');
+                if (intent === 'report') setOpenReport(true);
+                move(intent === 'status' ? 'agents' : 'elder-today');
+              }}
+            />
+            {page === 'elder-agent' && agentFocus}
+          </div>
+        )}
       </main>
       {role === 'family' && page === 'family-overview' && caseState === 'ready' && snapshot && (session || snapshot.familyCanViewCareStatus) && (
         <Assistant

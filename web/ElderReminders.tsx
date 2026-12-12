@@ -210,10 +210,12 @@ function useReminders<T extends { reminders: Reminder[] }>(path: string, onDenie
     }
     void refresh();
     const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener('careproof:reminders-changed', refresh);
     document.addEventListener('visibilitychange', refresh);
     if (onDenied) window.addEventListener('focus', refresh);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener('careproof:reminders-changed', refresh);
       controller.abort();
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
