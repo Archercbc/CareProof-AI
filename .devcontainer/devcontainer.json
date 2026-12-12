@@ -6,9 +6,10 @@
   // 專案需要 Node 22（package.json 與 CI 一致）
   "image": "mcr.microsoft.com/devcontainers/typescript-node:22-bookworm",
 
-  // 本機 Supabase 需要在容器內跑 Docker
+  // 本機 Supabase 需要在容器內跑 Docker；sshd 讓 gh codespace ssh 連得進來
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/sshd:1": {}
   },
 
   // Supabase 與 Playwright 需要的最低資源
