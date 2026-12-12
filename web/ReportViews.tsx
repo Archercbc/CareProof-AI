@@ -277,20 +277,84 @@ export function ElderHistory({ snapshot }: { snapshot: DemoSnapshot }) {
   );
 }
 
+function bodyDelta(first: number, latest: number) {
+  return Number.isFinite(first) && Number.isFinite(latest) ? Math.round((latest - first) * 10) / 10 : null;
+}
+
+function compareStrength(first: Baseline, latest: Baseline) {
+  const grip = bodyDelta(first.gripKg, latest.gripKg);
+  const stands = bodyDelta(first.sitToStand, latest.sitToStand);
+  const changes: string[] = [];
+  if (grip !== null) {
+    changes.push(grip === 0 ? '握力和第一次一樣' : `握力${grip > 0 ? '多' : '少'}了 ${Math.abs(grip)} 公斤`);
+  }
+  if (stands !== null) {
+    changes.push(stands === 0 ? '30 秒內站起來的次數和第一次一樣' : `30 秒內${stands > 0 ? '多' : '少'}站起 ${Math.abs(stands)} 次`);
+  }
+  const summary = changes.length ? changes.join('，') + '。' : '握力和坐站資料不足，暫時無法比較。';
+  const daily = grip !== null && grip > 0 && stands !== null && stands > 0
+    ? '提菜籃、從餐椅起身，可能比以前省力。'
+    : '下次提菜籃或從椅子起身時，留意哪個動作比較費力。';
+  return { summary, daily };
+}
+
+function compareEndurance(first: Baseline, latest: Baseline) {
+  const change = bodyDelta(first.vo2max, latest.vo2max);
+  if (change === null) return { summary: '心肺耐力資料不足，暫時無法比較。', daily: '下次量測前，可以記下走到哪裡會想休息。' };
+  if (change === 0) return { summary: '心肺耐力和第一次一樣。', daily: '走同一段路去市場時，留意中途需要休息幾次。' };
+  return {
+    summary: `這次測到的心肺耐力比第一次${change > 0 ? '高' : '低'}。`,
+    daily: change > 0 ? '走同一段路去市場，可能比較不容易累。' : '如果走到市場比平常更容易累，可以告訴照護團隊。',
+  };
+}
+
+function compareRestingPulse(first: Baseline, latest: Baseline) {
+  const change = bodyDelta(first.restingBpm, latest.restingBpm);
+  let summary = '休息心跳資料不足，暫時無法比較。';
+  if (change !== null) {
+    summary = change === 0 ? '休息心跳和第一次一樣。' : `休息心跳每分鐘${change > 0 ? '多' : '少'}了 ${Math.abs(change)} 下。`;
+  }
+  return { summary, daily: '也留意走路時會不會比平常喘、腳有沒有更腫。若有這些變化，請告訴照護團隊。' };
+}
+
+const bodyTopics = {
+  strength: {
+    title: '肌肉力量與肌少症', link: '看肌力與肌少症報告', icon: 'muscle',
+    image: 'chair-rise.webp', alt: '奶奶從椅子上站起來。',
+    clinical: '握力看手部力量，30 秒坐站看雙腿反覆起身的能力。評估肌少症時，醫療人員會把肌力、肌肉量和活動表現一起看。',
+    analyze: compareStrength,
+    source: '歐洲肌少症工作小組共識', url: 'https://pmc.ncbi.nlm.nih.gov/articles/mid/EMS80409/',
+  },
+  metabolism: {
+    title: '心肺耐力與代謝', link: '看心肺與代謝報告', icon: 'lungs',
+    image: 'market-walk.webp', alt: '奶奶走在市場的菜攤旁。',
+    clinical: '心肺耐力看活動時身體利用氧氣的能力。走路時，肌肉也會利用血液中的糖。規律活動有助血糖管理，實際變化要看血糖或糖化血色素檢驗。',
+    analyze: compareEndurance,
+    source: '美國疾病管制與預防中心《身體活動與血糖》', url: 'https://www.cdc.gov/diabetes/living-with/physical-activity.html',
+  },
+  heart: {
+    title: '休息心跳與心臟衰竭追蹤', link: '看休息心跳報告', icon: 'heart',
+    image: 'resting-pulse.webp', alt: '奶奶坐著量休息時的心跳。',
+    clinical: '若已確診心臟衰竭，回診時可把休息心跳、體重和腳腫情形一起給醫療團隊看。單看心跳升降，無法判定有沒有心臟衰竭或病情是否改善。',
+    analyze: compareRestingPulse,
+    source: '美國心臟協會《心臟衰竭的症狀與觀察》', url: 'https://www.heart.org/en/health-topics/heart-failure/warning-signs-of-heart-failure',
+  },
+} as const;
+
 const bodyMeasures = [
-  { key: 'gripKg', icon: 'grip', label: '手的握力', hint: '提菜籃、轉開瓶蓋時用到的力氣。', unit: '公斤', max: 30 },
-  { key: 'sitToStand', icon: 'chairRise', label: '從椅子站起來', hint: '30 秒內能從椅子站起來幾次。', unit: '次', max: 20 },
-  { key: 'vo2max', icon: 'lungs', label: '心肺耐力', hint: '看運動時，身體最多能用多少氧氣。', unit: 'mL/kg/min', max: 25 },
-  { key: 'muscleKg', icon: 'muscle', label: '肌肉量', hint: '身體裡的肌肉有多重。', unit: '公斤', max: 25 },
-  { key: 'bodyFatPct', icon: 'bodyFat', label: '體脂肪比例', hint: '體重裡有多少是脂肪。', unit: '%', max: 40 },
-  { key: 'restingBpm', icon: 'heart', label: '休息時的心跳', hint: '安靜坐著時，一分鐘心跳幾下。', unit: '下／分', max: 90 },
-] as const satisfies ReadonlyArray<{ key: keyof Baseline; icon: IconName; label: string; hint: string; unit: string; max: number }>;
+  { key: 'gripKg', topic: 'strength', icon: 'grip', label: '手的握力', hint: '提菜籃、轉開瓶蓋時用到的力氣。', unit: '公斤', max: 30 },
+  { key: 'sitToStand', topic: 'strength', icon: 'chairRise', label: '從椅子站起來', hint: '30 秒內能從椅子站起來幾次。', unit: '次', max: 20 },
+  { key: 'vo2max', topic: 'metabolism', icon: 'lungs', label: '心肺耐力', hint: '看運動時，身體最多能用多少氧氣。', unit: 'mL/kg/min', max: 25 },
+  { key: 'muscleKg', topic: 'strength', icon: 'muscle', label: '肌肉量', hint: '身體裡的肌肉有多重。', unit: '公斤', max: 25 },
+  { key: 'bodyFatPct', topic: 'metabolism', icon: 'bodyFat', label: '體脂肪比例', hint: '體重裡有多少是脂肪。', unit: '%', max: 40 },
+  { key: 'restingBpm', topic: 'heart', icon: 'heart', label: '休息時的心跳', hint: '安靜坐著時，一分鐘心跳幾下。', unit: '下／分', max: 90 },
+] as const satisfies ReadonlyArray<{ key: keyof Baseline; topic: keyof typeof bodyTopics; icon: IconName; label: string; hint: string; unit: string; max: number }>;
 
 const bodyNumber = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
 
 function BodyMeasure({ measure, first, latest }: { measure: (typeof bodyMeasures)[number]; first: number; latest: number }) {
   const { label, icon, hint, unit, max } = measure;
-  const change = Number.isFinite(first) && Number.isFinite(latest) ? Math.round((latest - first) * 10) / 10 : null;
+  const change = bodyDelta(first, latest);
   const scale = Math.max(max, Number.isFinite(first) ? first : 0, Number.isFinite(latest) ? latest : 0);
   const readings = [{ when: '第一次', value: first }, { when: '最近', value: latest }];
 
@@ -312,7 +376,46 @@ function BodyMeasure({ measure, first, latest }: { measure: (typeof bodyMeasures
         </dd>
       </div>)}
     </dl>
+    <a className="body-report-link" href={`#body-${measure.topic}`}>
+      {bodyTopics[measure.topic].link}<Icon name="chevron" size={18} />
+    </a>
   </article>;
+}
+
+function ClinicalBodyReport({ first, latest }: { first: Baseline; latest: Baseline }) {
+  const readingText = (value: number, unit: string) => Number.isFinite(value) ? `${bodyNumber.format(value)} ${unit}` : '未量測';
+  return <section className="body-report" aria-labelledby="body-report-title">
+    <h2 id="body-report-title" tabIndex={-1}>臨床指標報告</h2>
+    {Object.entries(bodyTopics).map(([id, topic]) => {
+      const { summary, daily } = topic.analyze(first, latest);
+      return <section key={id} className="card body-report__topic" id={`body-${id}`} tabIndex={-1} aria-labelledby={`body-${id}-title`}>
+        <div className="body-report__intro">
+          <div className="body-report__copy">
+            <h3 id={`body-${id}-title`}><Icon name={topic.icon} size={26} />{topic.title}</h3>
+            <p className="body-report__summary">{summary}</p>
+            <p className="body-report__daily">{daily}</p>
+          </div>
+          <img className="body-report__scene" src={`/body-report/${topic.image}`} alt={topic.alt}
+            width={600} height={400} loading="lazy" decoding="async" />
+        </div>
+        <details className="body-report__details">
+          <summary>量測數字與說明</summary>
+          <div className="body-report__content">
+            <p>{topic.clinical}</p>
+            <table>
+              <caption>我的量測紀錄</caption>
+              <thead><tr><th scope="col">項目</th><th scope="col">第一次</th><th scope="col">最近</th></tr></thead>
+              <tbody>{bodyMeasures.filter((metric) => metric.topic === id).map(({ key, label, unit }) => <tr key={key}>
+                <th scope="row">{label}</th><td>{readingText(first[key], unit)}</td><td>{readingText(latest[key], unit)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <a className="body-report__source" href={topic.url}>{topic.source}</a>
+        </details>
+      </section>;
+    })}
+    <a className="body-report-link" href="#body-measurements">回到量測卡片</a>
+  </section>;
 }
 
 export function ElderBody({ snapshot }: { snapshot: DemoSnapshot }) {
@@ -324,15 +427,17 @@ export function ElderBody({ snapshot }: { snapshot: DemoSnapshot }) {
   const latest = readings[readings.length - 1];
   return (
     <div className="dashboard-stack">
-      <div className="body-dates">
+      <div className="body-dates" id="body-measurements" tabIndex={-1}>
         <Icon name="calendar" size={24} />
         <span>{first.label} <time dateTime={first.date}>{displayTime(first.date)}</time></span>
         <span>{latest.label} <time dateTime={latest.date}>{displayTime(latest.date)}</time></span>
+        <a className="body-report-link" href="#body-report-title"><Icon name="file" size={19} />看臨床指標報告</a>
       </div>
       <div className="body-measures">
         {bodyMeasures.map((measure) => <BodyMeasure key={measure.key} measure={measure} first={first[measure.key]} latest={latest[measure.key]} />)}
       </div>
-      <p className="body-source">量測來源為{latest.source}。想了解這些變化，可以問教練或醫療人員。</p>
+      <p className="body-source">{first.source === latest.source ? `量測來源為${latest.source}。` : `第一次量測來源為${first.source}。最近量測來源為${latest.source}。`}</p>
+      <ClinicalBodyReport first={first} latest={latest} />
     </div>
   );
 }
